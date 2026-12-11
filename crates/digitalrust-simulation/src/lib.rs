@@ -78,6 +78,13 @@ pub struct Scenario {
     pub entities: Vec<Entity>,
     pub goals: Vec<Goal>,
 }
+/// A domain-defined measurement; the domain owns its source of truth and units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Metric {
+    pub name: String,
+    pub value: i64,
+    pub unit: String,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub simulation_id: String,
