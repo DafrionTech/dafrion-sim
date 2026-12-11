@@ -1,0 +1,17 @@
+[package]
+name = "digitalrust-simulation-fabric"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+license.workspace = true
+
+[dependencies]
+digitalrust-simulation = { path = "../digitalrust-simulation" }
+r3akt-event-broker = "=0.17.0"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

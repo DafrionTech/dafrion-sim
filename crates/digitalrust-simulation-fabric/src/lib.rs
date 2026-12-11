@@ -1,0 +1,222 @@
+//! Publish simulation events to an explicitly isolated Fabric broker journal.
+use digitalrust_simulation::{Event, Publisher};
+use r3akt_event_broker::{Broker, Config, Context, EventEnvelope, PublishRequest, Route};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub struct Fabric {
+    broker: Broker,
+    scope: String,
+    run_id: String,
+    console: bool,
+}
+impl Fabric {
+    pub fn open(path: impl AsRef<Path>, run_id: String, console: bool) -> Result<Self, String> {
+        if run_id.is_empty()
+            || run_id.len() > 100
+            || !run_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(
+                "exercise run id must be 1–100 ASCII letters, digits, dots, underscores or hyphens"
+                    .into(),
+            );
+        }
+        Ok(Self {
+            broker: Broker::open(path, Config::default()).map_err(|e| e.to_string())?,
+            scope: format!("synthetic-exercise:{run_id}"),
+            run_id,
+            console,
+        })
+    }
+}
+impl Publisher for Fabric {
+    fn publish(&mut self, event: &Event) -> Result<(), String> {
+        if !event.synthetic_exercise {
+            return Err("Fabric simulation adapter accepts synthetic events only".into());
+        }
+        let id = format!("{}.{}", self.run_id, event.sequence);
+        let occurred_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs() as i64;
+        let request = PublishRequest {
+            operation_id: id.clone(),
+            completion_reserve: 0,
+            event: EventEnvelope {
+                version: 1,
+                occurred_at,
+                origin: "digitalrust-simulation".into(),
+                correlation_id: Some(self.run_id.clone()),
+                event_id: id,
+                event_type: event.event_type.clone(),
+                route: Route {
+                    topic: "synthetic.simulation".into(),
+                    subject: None,
+                },
+                payload: serde_json::to_value(event).map_err(|e| e.to_string())?,
+            },
+        };
+        self.broker
+            .publish(
+                Context {
+                    owner: "synthetic-simulation",
+                    scope: &self.scope,
+                },
+                &request,
+            )
+            .map_err(|e| e.to_string())?;
+        if self.console {
+            println!(
+                "{}",
+                serde_json::to_string(event).map_err(|e| e.to_string())?
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Independent local journal subscriber. The caller supplies the authenticated exercise scope.
+pub struct Observer {
+    broker: Broker,
+    scope: String,
+    consumer: String,
+}
+impl Observer {
+    pub fn open(path: impl AsRef<Path>, run_id: &str, consumer: &str) -> Result<Self, String> {
+        use r3akt_event_broker::{ConsumerId, SubscriptionStart};
+        let mut broker = Broker::open(path, Config::default()).map_err(|e| e.to_string())?;
+        let scope = format!("synthetic-exercise:{run_id}");
+        let route = Route {
+            topic: "synthetic.simulation".into(),
+            subject: None,
+        };
+        broker
+            .subscribe(
+                Context {
+                    owner: "synthetic-simulation",
+                    scope: &scope,
+                },
+                &route,
+                ConsumerId(consumer.into()),
+                SubscriptionStart::EarliestAvailable,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            broker,
+            scope,
+            consumer: consumer.into(),
+        })
+    }
+    pub fn fetch(&mut self) -> Result<Vec<Event>, String> {
+        use r3akt_event_broker::{AckStoredRequest, ConsumerId, FetchRequest, MAX_BATCH_BYTES};
+        let route = Route {
+            topic: "synthetic.simulation".into(),
+            subject: None,
+        };
+        let context = Context {
+            owner: "synthetic-simulation",
+            scope: &self.scope,
+        };
+        let batch = self
+            .broker
+            .fetch(
+                context,
+                &route,
+                FetchRequest {
+                    consumer_id: ConsumerId(self.consumer.clone()),
+                    identity: String::new(),
+                    max_events: 128,
+                    max_bytes: MAX_BATCH_BYTES,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let events: Vec<Event> = batch
+            .events
+            .iter()
+            .map(|e| {
+                serde_json::from_value(e.payload["payload"].clone()).map_err(|e| e.to_string())
+            })
+            .collect::<Result<_, _>>()?;
+        if events.iter().any(|e| !e.synthetic_exercise) {
+            return Err("non-synthetic event in exercise journal".into());
+        }
+        if !events.is_empty() {
+            self.broker
+                .ack(
+                    context,
+                    &route,
+                    AckStoredRequest {
+                        consumer_id: batch.consumer_id,
+                        identity: String::new(),
+                        journal_id: batch.journal_id,
+                        end: batch.end,
+                        receipt: batch.receipt,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use r3akt_event_broker::{ConsumerId, FetchRequest, MAX_BATCH_BYTES, SubscriptionStart};
+    #[test]
+    fn publishes_synthetic_event_in_exercise_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fabric =
+            Fabric::open(dir.path().join("broker.sqlite"), "run-1".into(), false).unwrap();
+        let route = Route {
+            topic: "synthetic.simulation".into(),
+            subject: None,
+        };
+        let context = Context {
+            owner: "synthetic-simulation",
+            scope: "synthetic-exercise:run-1",
+        };
+        fabric
+            .broker
+            .subscribe(
+                context,
+                &route,
+                ConsumerId("observer".into()),
+                SubscriptionStart::EarliestAvailable,
+            )
+            .unwrap();
+        let mut event = Event {
+            simulation_id: "sim".into(),
+            entity_id: Some("entity".into()),
+            event_type: "entity.state".into(),
+            simulation_time_ms: 1000,
+            sequence: 1,
+            synthetic_exercise: true,
+            payload: serde_json::json!({"value":2}),
+        };
+        fabric.publish(&event).unwrap();
+        let batch = fabric
+            .broker
+            .fetch(
+                context,
+                &route,
+                FetchRequest {
+                    consumer_id: ConsumerId("observer".into()),
+                    identity: String::new(),
+                    max_events: 128,
+                    max_bytes: MAX_BATCH_BYTES,
+                },
+            )
+            .unwrap();
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].payload["payload"]["simulation_id"], "sim");
+        assert_eq!(
+            batch.events[0].payload["payload"]["synthetic_exercise"],
+            true
+        );
+        event.synthetic_exercise = false;
+        assert!(fabric.publish(&event).is_err());
+    }
+}

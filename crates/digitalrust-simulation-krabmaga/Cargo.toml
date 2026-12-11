@@ -1,0 +1,13 @@
+[package]
+name = "digitalrust-simulation-krabmaga"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+
+[dependencies]
+digitalrust-simulation = { path = "../digitalrust-simulation" }
+krabmaga = { version = "=0.6.2", default-features = false }
+
+[lints]
+workspace = true
