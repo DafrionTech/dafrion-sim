@@ -1,6 +1,7 @@
 //! Publish simulation events to an explicitly isolated Fabric broker journal.
 use digitalrust_simulation::{Event, Publisher};
 use r3akt_event_broker::{Broker, Config, Context, EventEnvelope, PublishRequest, Route};
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -68,10 +69,14 @@ impl Publisher for Fabric {
             )
             .map_err(|e| e.to_string())?;
         if self.console {
-            println!(
-                "{}",
-                serde_json::to_string(event).map_err(|e| e.to_string())?
-            );
+            let line = serde_json::to_string(event).map_err(|e| e.to_string())?;
+            if let Err(error) = writeln!(io::stdout().lock(), "{line}") {
+                self.console = false;
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "console output disconnected: {error}; Fabric publication continues"
+                );
+            }
         }
         Ok(())
     }
@@ -218,5 +223,44 @@ mod tests {
         );
         event.synthetic_exercise = false;
         assert!(fabric.publish(&event).is_err());
+    }
+
+    fn synthetic(sequence: u64, sim: &str) -> Event {
+        Event {
+            simulation_id: sim.into(),
+            entity_id: None,
+            event_type: "simulation.tick".into(),
+            simulation_time_ms: sequence * 1000,
+            sequence,
+            synthetic_exercise: true,
+            payload: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn observers_are_isolated_by_exercise_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broker.sqlite");
+        let mut a = Fabric::open(&path, "run-a".into(), false).unwrap();
+        let mut b = Fabric::open(&path, "run-b".into(), false).unwrap();
+        let mut observer_a = Observer::open(&path, "run-a", "viewer-a").unwrap();
+        let mut observer_b = Observer::open(&path, "run-b", "viewer-b").unwrap();
+        a.publish(&synthetic(1, "a")).unwrap();
+        b.publish(&synthetic(1, "b")).unwrap();
+        assert_eq!(observer_a.fetch().unwrap(), vec![synthetic(1, "a")]);
+        assert_eq!(observer_b.fetch().unwrap(), vec![synthetic(1, "b")]);
+    }
+
+    #[test]
+    fn late_observer_receives_retained_events_not_pruned_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broker.sqlite");
+        let mut fabric = Fabric::open(&path, "exercise".into(), false).unwrap();
+        let mut first = Observer::open(&path, "exercise", "first").unwrap();
+        fabric.publish(&synthetic(1, "sim")).unwrap();
+        assert_eq!(first.fetch().unwrap(), vec![synthetic(1, "sim")]);
+        fabric.publish(&synthetic(2, "sim")).unwrap();
+        let mut later = Observer::open(&path, "exercise", "later").unwrap();
+        assert_eq!(later.fetch().unwrap(), vec![synthetic(2, "sim")]);
     }
 }
