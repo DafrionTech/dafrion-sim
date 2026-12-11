@@ -43,6 +43,9 @@ pub struct Entity {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub beliefs: BTreeMap<String, Value>,
+    /// The action currently being evaluated; cleared after its outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intention: Option<Action>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Goal {
@@ -85,7 +88,7 @@ pub struct Event {
     pub synthetic_exercise: bool,
     pub payload: Value,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     pub actor: String,
     pub capability: String,
@@ -107,6 +110,10 @@ pub enum Lifecycle {
 
 /// Host-supplied decisions operate on a snapshot and cannot modify the world directly.
 pub trait Behaviour {
+    /// Update this agent's beliefs from its observation. Domain code owns their meaning.
+    fn observe(&self, agent: &Entity, _observation: &Observation) -> BTreeMap<String, Value> {
+        agent.beliefs.clone()
+    }
     fn propose(
         &self,
         agent: &Entity,
@@ -398,6 +405,25 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                 tick: self.world.tick,
                 co_located,
             };
+            let beliefs = self.behaviour.observe(&agent, &observation);
+            if beliefs != agent.beliefs {
+                self.world
+                    .entities
+                    .get_mut(&id)
+                    .expect("agent was just read")
+                    .beliefs = beliefs.clone();
+                self.emit(
+                    "agent.beliefs",
+                    Some(id.clone()),
+                    serde_json::to_value(&beliefs).map_err(|e| e.to_string())?,
+                )?;
+            }
+            let agent = self
+                .world
+                .entities
+                .get(&id)
+                .expect("agent was just read")
+                .clone();
             if let Some(action) =
                 self.behaviour
                     .propose(&agent, &observation, &self.world.goals, self.scenario.seed)
@@ -411,6 +437,17 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                     continue;
                 }
                 let before = self.world.clone();
+                self.world
+                    .entities
+                    .get_mut(&id)
+                    .expect("agent was just read")
+                    .intention = Some(action.clone());
+                self.emit(
+                    "action.proposed",
+                    Some(id.clone()),
+                    serde_json::to_value(&action).map_err(|e| e.to_string())?,
+                )?;
+                let capability = action.capability.clone();
                 let result = self
                     .rules
                     .apply(&mut self.world, action)
@@ -426,9 +463,17 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                 }
                 match result {
                     Ok(events) => {
+                        if let Some(agent) = self.world.entities.get_mut(&id) {
+                            agent.intention = None;
+                        }
                         for (kind, entity, payload) in events {
                             self.emit(&kind, entity, payload)?;
                         }
+                        self.emit(
+                            "action.completed",
+                            Some(id.clone()),
+                            serde_json::json!({"capability": capability}),
+                        )?;
                     }
                     Err(reason) => self.emit(
                         "action.rejected",
@@ -438,7 +483,16 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                 }
             }
         }
-        for (kind, entity, payload) in self.rules.evaluate_goals(&mut self.world) {
+        let before_goals = self.world.clone();
+        let goal_events = self.rules.evaluate_goals(&mut self.world);
+        let mut candidate = self.scenario.clone();
+        candidate.entities = self.world.entities.values().cloned().collect();
+        candidate.goals = self.world.goals.clone();
+        if let Err(reason) = self.model.validate(&candidate) {
+            self.world = before_goals;
+            return Err(format!("goal evaluation violated the metamodel: {reason}"));
+        }
+        for (kind, entity, payload) in goal_events {
             self.emit(&kind, entity, payload)?;
         }
         if self.world.tick >= self.scenario.duration_ticks
