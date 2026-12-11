@@ -117,6 +117,13 @@ pub enum Lifecycle {
 
 /// Host-supplied decisions operate on a snapshot and cannot modify the world directly.
 pub trait Behaviour {
+    /// Domain-specific eligibility and ordering; defaults preserve engine order.
+    fn can_act(&self, _agent: &Entity) -> bool {
+        true
+    }
+    fn order(&self, agents: Vec<String>, _world: &World) -> Vec<String> {
+        agents
+    }
     /// Update this agent's beliefs from its observation. Domain code owns their meaning.
     fn observe(&self, agent: &Entity, _observation: &Observation) -> BTreeMap<String, Value> {
         agent.beliefs.clone()
@@ -131,6 +138,13 @@ pub trait Behaviour {
 }
 /// A domain-owned evaluator checks a proposal and applies its allowed transition.
 pub trait Rules {
+    fn begin_round(
+        &mut self,
+        _world: &mut World,
+        _seed: u64,
+    ) -> Vec<(String, Option<String>, Value)> {
+        Vec::new()
+    }
     fn apply(
         &mut self,
         world: &mut World,
@@ -368,12 +382,25 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
             return Err("simulation is not running".into());
         }
         self.world.tick += 1;
+        let before_round = self.world.clone();
+        let round_events = self.rules.begin_round(&mut self.world, self.scenario.seed);
+        let mut candidate = self.scenario.clone();
+        candidate.entities = self.world.entities.values().cloned().collect();
+        candidate.goals = self.world.goals.clone();
+        if let Err(reason) = self.model.validate(&candidate) {
+            self.world = before_round;
+            return Err(format!("round setup violated the metamodel: {reason}"));
+        }
+        for (kind, entity, payload) in round_events {
+            self.emit(&kind, entity, payload)?;
+        }
         let active: Vec<String> = self
             .world
             .entities
             .values()
             .filter(|e| {
                 self.model.types.get(&e.kind).is_some_and(|t| t.autonomous)
+                    && self.behaviour.can_act(e)
                     && (!self.world.goals.iter().any(|g| g.owner == e.id)
                         || self
                             .world
@@ -383,10 +410,14 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
             })
             .map(|e| e.id.clone())
             .collect();
-        for id in self.engine.step(&active) {
+        let scheduled = self.engine.step(&active);
+        for id in self.behaviour.order(scheduled, &self.world) {
             let Some(agent) = self.world.entities.get(&id).cloned() else {
                 return Err(format!("scheduled unknown entity {id}"));
             };
+            if !self.behaviour.can_act(&agent) {
+                continue;
+            }
             if !self
                 .model
                 .types
