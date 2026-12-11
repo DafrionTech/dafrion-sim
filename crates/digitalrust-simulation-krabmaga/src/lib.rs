@@ -10,10 +10,10 @@ use std::{any::Any, collections::BTreeSet};
 struct Scheduled(String);
 impl Agent for Scheduled {
     fn step(&mut self, state: &mut dyn State) {
-        if let Some(state) = state.as_any_mut().downcast_mut::<ScheduledState>() {
-            if state.active.contains(&self.0) {
-                state.ready.push(self.0.clone());
-            }
+        if let Some(state) = state.as_any_mut().downcast_mut::<ScheduledState>()
+            && state.active.contains(&self.0)
+        {
+            state.ready.push(self.0.clone());
         }
     }
     fn is_stopped(&mut self, state: &mut dyn State) -> bool {
