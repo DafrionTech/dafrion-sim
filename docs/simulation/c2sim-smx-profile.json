@@ -1,0 +1,109 @@
+{
+  "id": "digitalrust.simulation.c2sim.smx",
+  "version": "1.0.0",
+  "namespace": "https://dafrion.tech/digitalrust/simulation/c2sim-smx#",
+  "prefixes": {
+    "c2sim": "http://www.sisostds.org/ontologies/C2SIM#",
+    "smx": "http://www.sisostds.org/ontologies/smx#"
+  },
+  "enums": {
+    "HostilityStatusCode": [
+      "FR",
+      "HO",
+      "NEUTRL",
+      "AFR",
+      "AHO",
+      "PENDNG",
+      "SUSPCT",
+      "UNK"
+    ],
+    "EchelonCode": [
+      "TEAM",
+      "SQD",
+      "SEC",
+      "PLT",
+      "COY",
+      "BN",
+      "BDE",
+      "DIV",
+      "CORPS",
+      "ARMY"
+    ],
+    "UnitOperationalStatusCode": [
+      "OPR",
+      "MOPS",
+      "SOPS",
+      "NOP",
+      "TNOPS",
+      "NKN"
+    ]
+  },
+  "types": {
+    "ForceSide": {
+      "extends": "Entity",
+      "autonomous": false,
+      "semantic_uri": "http://www.sisostds.org/ontologies/smx#ForceSide",
+      "properties": {
+        "name": {
+          "type": "string",
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasName"
+        },
+        "hostility": {
+          "type": "string",
+          "enum": "HostilityStatusCode",
+          "optional": true,
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/smx#hasHostilityStatusCode"
+        }
+      },
+      "relationships": {
+        "hostile_to": {
+          "target": "ForceSide",
+          "min": 0,
+          "semantic_uri": "http://www.sisostds.org/ontologies/smx#hasOtherSide"
+        }
+      }
+    },
+    "MilitaryOrganization": {
+      "abstract": true,
+      "extends": "CollectiveEntity",
+      "autonomous": false,
+      "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#MilitaryOrganization"
+    },
+    "MilitaryUnit": {
+      "abstract": true,
+      "extends": "MilitaryOrganization",
+      "autonomous": true,
+      "semantic_uri": "http://www.sisostds.org/ontologies/smx#Unit",
+      "properties": {
+        "echelon": {
+          "type": "string",
+          "enum": "EchelonCode",
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/smx#hasEchelonCode"
+        },
+        "operational_status": {
+          "type": "string",
+          "enum": "UnitOperationalStatusCode",
+          "mutability": "state",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasOperationalStatusCode"
+        },
+        "heading_deg": {
+          "type": "number",
+          "optional": true,
+          "mutability": "state",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasHeadingAngle"
+        }
+      },
+      "relationships": {
+        "side": {
+          "target": "ForceSide",
+          "min": 1,
+          "max": 1,
+          "semantic_uri": "http://www.sisostds.org/ontologies/smx#hasSide"
+        }
+      }
+    }
+  }
+}
