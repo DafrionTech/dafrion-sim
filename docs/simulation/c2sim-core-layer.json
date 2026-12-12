@@ -1,0 +1,92 @@
+{
+  "id": "digitalrust.simulation.core",
+  "version": "1.0.0",
+  "namespace": "https://dafrion.tech/digitalrust/simulation/core#",
+  "prefixes": {
+    "c2sim": "http://www.sisostds.org/ontologies/C2SIM#",
+    "daf": "https://freetakteam.github.io/DAF/metamodel#"
+  },
+  "types": {
+    "Entity": {
+      "abstract": true,
+      "autonomous": false,
+      "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#Entity",
+      "properties": {
+        "name": {
+          "type": "string",
+          "optional": true,
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasName"
+        }
+      }
+    },
+    "ActorEntity": {
+      "abstract": true,
+      "extends": "Entity",
+      "autonomous": true,
+      "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#ActorEntity",
+      "relationships": {
+        "affiliated_with": {
+          "target": "Organization",
+          "min": 0,
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#isAffiliatedWith"
+        },
+        "superior": {
+          "target": "CollectiveEntity",
+          "min": 0,
+          "max": 1,
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasSuperior"
+        }
+      }
+    },
+    "CollectiveEntity": {
+      "abstract": true,
+      "extends": "ActorEntity",
+      "autonomous": false,
+      "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#CollectiveEntity",
+      "relationships": {
+        "subordinates": {
+          "target": "ActorEntity",
+          "min": 0,
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasSubordinate"
+        }
+      }
+    },
+    "Organization": {
+      "extends": "Entity",
+      "autonomous": false,
+      "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#AbstractOrganization",
+      "properties": {
+        "name": {
+          "type": "string",
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasName"
+        },
+        "organization_type": {
+          "type": "string",
+          "optional": true,
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasOrganizationTypeCode"
+        }
+      }
+    },
+    "Resource": {
+      "extends": "Entity",
+      "autonomous": false,
+      "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#Resource",
+      "properties": {
+        "name": {
+          "type": "string",
+          "mutability": "descriptor",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasName"
+        },
+        "quantity": {
+          "type": "number",
+          "optional": true,
+          "mutability": "state",
+          "semantic_uri": "http://www.sisostds.org/ontologies/C2SIM#hasQuantity"
+        }
+      }
+    }
+  }
+}

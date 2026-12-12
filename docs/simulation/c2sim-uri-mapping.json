@@ -1,0 +1,159 @@
+{
+  "schema": "digitalrust.c2sim-mapping/1",
+  "generated_on": "2026-12-11",
+  "sources": {
+    "core": {
+      "file": "C2SIM_v1.0.0.rdf",
+      "ontology_iri": "http://www.sisostds.org/ontologies/C2SIM",
+      "repository": "https://github.com/OpenC2SIM/C2SIMArtifacts",
+      "license": "MIT"
+    },
+    "smx": {
+      "file": "C2SIM_SMX_v1.0.0.rdf",
+      "ontology_iri": "http://www.sisostds.org/ontologies/smx",
+      "repository": "https://github.com/OpenC2SIM/C2SIMArtifacts",
+      "license": "MIT"
+    }
+  },
+  "mappings": [
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "Entity",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#Entity",
+      "source_ontology": "Core",
+      "classification": "exact_match",
+      "daf_equivalent": "daf:Element"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "ActorEntity",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#ActorEntity",
+      "source_ontology": "Core",
+      "classification": "exact_match",
+      "daf_equivalent": "daf:dActor"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "CollectiveEntity",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#CollectiveEntity",
+      "source_ontology": "Core",
+      "classification": "exact_match",
+      "daf_equivalent": "daf:dSystem / daf:dOrganization"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "Organization",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#AbstractOrganization",
+      "source_ontology": "Core",
+      "classification": "partial_match",
+      "daf_equivalent": "daf:dOrganization"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "Resource",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#Resource",
+      "source_ontology": "Core",
+      "classification": "exact_match",
+      "daf_equivalent": "daf:dResource"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "ActorEntity.affiliated_with",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#isAffiliatedWith",
+      "source_ontology": "Core",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "ActorEntity.superior",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#hasSuperior",
+      "source_ontology": "Core",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer1.core",
+      "digitalrust_concept": "CollectiveEntity.subordinates",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#hasSubordinate",
+      "source_ontology": "Core",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "ForceSide",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#ForceSide",
+      "source_ontology": "SMX",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "ForceSide.hostile_to",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#hasOtherSide",
+      "source_ontology": "SMX",
+      "classification": "partial_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "HostilityStatusCode",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#HostilityStatusCode",
+      "source_ontology": "SMX",
+      "classification": "partial_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "MilitaryOrganization",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#MilitaryOrganization",
+      "source_ontology": "Core",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "MilitaryUnit",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#Unit",
+      "source_ontology": "SMX",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "MilitaryUnit.echelon",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#hasEchelonCode",
+      "source_ontology": "SMX",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "MilitaryUnit.operational_status",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/C2SIM#hasOperationalStatusCode",
+      "source_ontology": "Core",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "UnitOperationalStatusCode",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#UnitOperationalStatusCode",
+      "source_ontology": "SMX",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer2.smx",
+      "digitalrust_concept": "MilitaryUnit.side",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#hasSide",
+      "source_ontology": "SMX",
+      "classification": "exact_match"
+    },
+    {
+      "digitalrust_layer": "layer3.groundsim",
+      "digitalrust_concept": "GroundUnit",
+      "c2sim_uri": null,
+      "source_ontology": null,
+      "classification": "game_specific_extension",
+      "notes": "Extends MilitaryUnit with fictional game properties (score, shield, radar, weapon_range, effectiveness, damage, initiative, destroyed)."
+    },
+    {
+      "digitalrust_layer": "layer3.groundsim",
+      "digitalrust_concept": "GameZone",
+      "c2sim_uri": "http://www.sisostds.org/ontologies/smx#TacticalArea",
+      "source_ontology": "SMX",
+      "classification": "game_specific_extension"
+    }
+  ]
+}

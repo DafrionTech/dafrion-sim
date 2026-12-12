@@ -51,6 +51,8 @@ pub struct Krabmaga {
     schedule: Schedule,
     state: ScheduledState,
     scheduled: BTreeSet<String>,
+    grid: Option<SparseGrid2D<usize>>,
+    cached_positions: Vec<(String, i32, i32)>,
 }
 impl Krabmaga {
     pub fn new(mut ids: Vec<String>) -> Self {
@@ -65,6 +67,8 @@ impl Krabmaga {
             schedule,
             state: ScheduledState::default(),
             scheduled,
+            grid: None,
+            cached_positions: Vec::new(),
         }
     }
 }
@@ -73,10 +77,16 @@ impl Engine for Krabmaga {
         let Some((_, x, y)) = positions.iter().find(|(id, _, _)| id == entity) else {
             return Vec::new();
         };
-        let grid = SparseGrid2D::<usize>::new(i32::MAX, i32::MAX);
-        for (i, (_, x, y)) in positions.iter().enumerate() {
-            grid.set_object_location(i, &Int2D { x: *x, y: *y });
+        if self.grid.is_none() || self.cached_positions != positions {
+            let grid = SparseGrid2D::<usize>::new(i32::MAX, i32::MAX);
+            for (i, (_, px, py)) in positions.iter().enumerate() {
+                grid.set_object_location(i, &Int2D { x: *px, y: *py });
+            }
+            self.grid = Some(grid);
+            self.cached_positions.clear();
+            self.cached_positions.extend_from_slice(positions);
         }
+        let grid = self.grid.as_ref().expect("spatial grid was just initialized");
         let mut ids: Vec<String> = grid
             .get_objects_unbuffered(&Int2D { x: *x, y: *y })
             .unwrap_or_default()

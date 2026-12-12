@@ -82,6 +82,17 @@ impl Publisher for Fabric {
     }
 }
 
+/// A batch of synthetic events fetched from the broker journal, awaiting acknowledgement.
+pub struct FetchedBatch {
+    pub events: Vec<Event>,
+    ack: Option<r3akt_event_broker::AckStoredRequest>,
+}
+impl FetchedBatch {
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
 /// Independent local journal subscriber. The caller supplies the authenticated exercise scope.
 pub struct Observer {
     broker: Broker,
@@ -114,7 +125,8 @@ impl Observer {
             consumer: consumer.into(),
         })
     }
-    pub fn fetch(&mut self) -> Result<Vec<Event>, String> {
+    /// Fetch a batch without acknowledging it; call [`Self::ack`] after processing succeeds.
+    pub fn fetch_unacked(&mut self) -> Result<FetchedBatch, String> {
         use r3akt_event_broker::{AckStoredRequest, ConsumerId, FetchRequest, MAX_BATCH_BYTES};
         let route = Route {
             topic: "synthetic.simulation".into(),
@@ -147,21 +159,38 @@ impl Observer {
         if events.iter().any(|e| !e.synthetic_exercise) {
             return Err("non-synthetic event in exercise journal".into());
         }
-        if !events.is_empty() {
-            self.broker
-                .ack(
-                    context,
-                    &route,
-                    AckStoredRequest {
-                        consumer_id: batch.consumer_id,
-                        identity: String::new(),
-                        journal_id: batch.journal_id,
-                        end: batch.end,
-                        receipt: batch.receipt,
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-        }
+        let ack = (!events.is_empty()).then_some(AckStoredRequest {
+            consumer_id: batch.consumer_id,
+            identity: String::new(),
+            journal_id: batch.journal_id,
+            end: batch.end,
+            receipt: batch.receipt,
+        });
+        Ok(FetchedBatch { events, ack })
+    }
+    /// Acknowledge a previously fetched batch so the broker can advance this consumer's checkpoint.
+    pub fn ack(&mut self, batch: FetchedBatch) -> Result<(), String> {
+        let Some(ack) = batch.ack else {
+            return Ok(());
+        };
+        let route = Route {
+            topic: "synthetic.simulation".into(),
+            subject: None,
+        };
+        let context = Context {
+            owner: "synthetic-simulation",
+            scope: &self.scope,
+        };
+        self.broker
+            .ack(context, &route, ack)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    /// Convenience wrapper that fetches and immediately acknowledges a batch.
+    pub fn fetch(&mut self) -> Result<Vec<Event>, String> {
+        let mut batch = self.fetch_unacked()?;
+        let events = std::mem::take(&mut batch.events);
+        self.ack(batch)?;
         Ok(events)
     }
 }
@@ -262,5 +291,25 @@ mod tests {
         fabric.publish(&synthetic(2, "sim")).unwrap();
         let mut later = Observer::open(&path, "exercise", "later").unwrap();
         assert_eq!(later.fetch().unwrap(), vec![synthetic(2, "sim")]);
+    }
+
+    #[test]
+    fn unacked_batch_is_redelivered_until_acknowledged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broker.sqlite");
+        let mut fabric = Fabric::open(&path, "exercise".into(), false).unwrap();
+        let mut observer = Observer::open(&path, "exercise", "durable").unwrap();
+        fabric.publish(&synthetic(1, "sim")).unwrap();
+        fabric.publish(&synthetic(2, "sim")).unwrap();
+        let first = observer.fetch_unacked().unwrap();
+        assert_eq!(first.events, vec![synthetic(1, "sim"), synthetic(2, "sim")]);
+        drop(first);
+        let redelivered = observer.fetch_unacked().unwrap();
+        assert_eq!(
+            redelivered.events,
+            vec![synthetic(1, "sim"), synthetic(2, "sim")]
+        );
+        observer.ack(redelivered).unwrap();
+        assert!(observer.fetch_unacked().unwrap().is_empty());
     }
 }

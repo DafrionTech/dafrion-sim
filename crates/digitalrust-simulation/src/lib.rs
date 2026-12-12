@@ -3,16 +3,117 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyMutability {
+    /// Static classification/identity property; cannot be mutated after simulation startup.
+    Descriptor,
+    /// Mutable runtime state property (default).
+    State,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PropertyDef {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, rename = "enum", skip_serializing_if = "Option::is_none")]
+    pub enum_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutability: Option<PropertyMutability>,
+    #[serde(default)]
+    pub optional: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PropertySpec {
+    Simple(String),
+    Detailed(PropertyDef),
+}
+impl PropertySpec {
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Simple(s) => s.as_str(),
+            Self::Detailed(d) => d.kind.as_str(),
+        }
+    }
+    pub fn enum_name(&self) -> Option<&str> {
+        match self {
+            Self::Simple(_) => None,
+            Self::Detailed(d) => d.enum_name.as_deref(),
+        }
+    }
+    pub fn inline_values(&self) -> &[String] {
+        match self {
+            Self::Simple(_) => &[],
+            Self::Detailed(d) => &d.values,
+        }
+    }
+    pub fn is_descriptor(&self) -> bool {
+        matches!(
+            self,
+            Self::Detailed(PropertyDef {
+                mutability: Some(PropertyMutability::Descriptor),
+                ..
+            })
+        )
+    }
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Self::Detailed(PropertyDef { optional: true, .. }))
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RelationshipDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_uri: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Relationships {
+    Names(Vec<String>),
+    Typed(BTreeMap<String, RelationshipDef>),
+}
+impl Default for Relationships {
+    fn default() -> Self {
+        Self::Names(Vec::new())
+    }
+}
+impl Relationships {
+    pub fn to_map(&self) -> BTreeMap<String, RelationshipDef> {
+        match self {
+            Self::Names(names) => names
+                .iter()
+                .map(|n| (n.clone(), RelationshipDef::default()))
+                .collect(),
+            Self::Typed(map) => map.clone(),
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EntityType {
-    pub autonomous: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomous: Option<bool>,
+    #[serde(default, rename = "abstract")]
+    pub abstract_type: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_uri: Option<String>,
     #[serde(default)]
-    pub properties: BTreeMap<String, String>,
+    pub properties: BTreeMap<String, PropertySpec>,
     #[serde(default)]
-    pub relationships: Vec<String>,
+    pub relationships: Relationships,
     #[serde(default)]
     pub constraints: BTreeMap<String, Bounds>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial: Option<SpatialProperties>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,8 +126,18 @@ pub struct Bounds {
     pub minimum: Option<i64>,
     pub maximum: Option<i64>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Metamodel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefixes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub enums: BTreeMap<String, Vec<String>>,
     pub types: BTreeMap<String, EntityType>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -124,6 +235,10 @@ pub trait Behaviour {
     fn order(&self, agents: Vec<String>, _world: &World) -> Vec<String> {
         agents
     }
+    /// Whether this behaviour reads `Observation::co_located`. Returning `false` skips spatial indexing.
+    fn uses_co_located(&self) -> bool {
+        true
+    }
     /// Update this agent's beliefs from its observation. Domain code owns their meaning.
     fn observe(&self, agent: &Entity, _observation: &Observation) -> BTreeMap<String, Value> {
         agent.beliefs.clone()
@@ -149,6 +264,7 @@ pub trait Rules {
         &mut self,
         world: &mut World,
         action: Action,
+        seed: u64,
     ) -> Result<Vec<(String, Option<String>, Value)>, String>;
     fn evaluate_goals(&mut self, world: &mut World) -> Vec<(String, Option<String>, Value)>;
 }
@@ -179,7 +295,153 @@ pub struct Simulation<E, B, R, P> {
     publisher: P,
     sequence: u64,
 }
+struct ResolvedType {
+    autonomous: bool,
+    abstract_type: bool,
+    properties: BTreeMap<String, PropertySpec>,
+    relationships: BTreeMap<String, RelationshipDef>,
+    constraints: BTreeMap<String, Bounds>,
+    spatial: Option<SpatialProperties>,
+}
+
 impl Metamodel {
+    /// Compose ordered metamodel layers (e.g., Core -> Domain Profile -> Application) into one metamodel.
+    pub fn compose(layers: &[&Metamodel]) -> Result<Self, String> {
+        let mut merged = Self::default();
+        for layer in layers {
+            if layer.id.is_some() {
+                merged.id = layer.id.clone();
+            }
+            if layer.version.is_some() {
+                merged.version = layer.version.clone();
+            }
+            if layer.namespace.is_some() {
+                merged.namespace = layer.namespace.clone();
+            }
+            for (prefix, uri) in &layer.prefixes {
+                merged.prefixes.insert(prefix.clone(), uri.clone());
+            }
+            for (name, values) in &layer.enums {
+                merged.enums.insert(name.clone(), values.clone());
+            }
+            for (name, ty) in &layer.types {
+                merged.types.insert(name.clone(), ty.clone());
+            }
+        }
+        merged.validate_schema()?;
+        Ok(merged)
+    }
+
+    /// Return true if `child` equals `ancestor` or inherits from `ancestor` via `extends`.
+    pub fn is_subtype(&self, child: &str, ancestor: &str) -> bool {
+        let mut current = Some(child);
+        let mut visited = BTreeSet::new();
+        while let Some(name) = current {
+            if name == ancestor {
+                return true;
+            }
+            if !visited.insert(name) {
+                return false;
+            }
+            current = self.types.get(name).and_then(|t| t.extends.as_deref());
+        }
+        false
+    }
+
+    fn resolve_type(&self, name: &str) -> Result<ResolvedType, String> {
+        let mut chain = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut current = Some(name);
+        while let Some(ty_name) = current {
+            if !seen.insert(ty_name) {
+                return Err(format!("inheritance cycle involving type {ty_name}"));
+            }
+            let ty = self
+                .types
+                .get(ty_name)
+                .ok_or_else(|| format!("unknown type {ty_name}"))?;
+            chain.push(ty);
+            current = ty.extends.as_deref();
+        }
+        chain.reverse();
+        let mut autonomous = false;
+        let mut properties = BTreeMap::new();
+        let mut relationships = BTreeMap::new();
+        let mut constraints = BTreeMap::new();
+        let mut spatial = None;
+        for ty in &chain {
+            if let Some(a) = ty.autonomous {
+                autonomous = a;
+            }
+            for (k, v) in &ty.properties {
+                properties.insert(k.clone(), v.clone());
+            }
+            for (k, v) in ty.relationships.to_map() {
+                relationships.insert(k, v);
+            }
+            for (k, v) in &ty.constraints {
+                constraints.insert(k.clone(), v.clone());
+            }
+            if let Some(s) = &ty.spatial {
+                spatial = Some(s.clone());
+            }
+        }
+        let leaf = chain.last().expect("chain is non-empty");
+        Ok(ResolvedType {
+            autonomous,
+            abstract_type: leaf.abstract_type,
+            properties,
+            relationships,
+            constraints,
+            spatial,
+        })
+    }
+
+    pub fn validate_schema(&self) -> Result<(), String> {
+        for (name, values) in &self.enums {
+            if values.is_empty() {
+                return Err(format!("enum {name} must not be empty"));
+            }
+        }
+        for name in self.types.keys() {
+            let resolved = self.resolve_type(name)?;
+            for (prop_name, spec) in &resolved.properties {
+                if !matches!(spec.kind(), "string" | "integer" | "boolean" | "number") {
+                    return Err(format!("invalid property type on {name}.{prop_name}"));
+                }
+                if let Some(enum_name) = spec.enum_name() {
+                    if spec.kind() != "string" {
+                        return Err(format!("enum property {name}.{prop_name} must be string"));
+                    }
+                    if !self.enums.contains_key(enum_name) {
+                        return Err(format!("unknown enum {enum_name} on {name}.{prop_name}"));
+                    }
+                }
+            }
+            for (rel_name, rel) in &resolved.relationships {
+                if let Some(target) = &rel.target
+                    && !self.types.contains_key(target)
+                {
+                    return Err(format!(
+                        "unknown relationship target type {target} on {name}.{rel_name}"
+                    ));
+                }
+                if let (Some(min), Some(max)) = (rel.min, rel.max)
+                    && min > max
+                {
+                    return Err(format!(
+                        "invalid cardinality min > max on {name}.{rel_name}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_autonomous_type(&self, kind: &str) -> bool {
+        self.resolve_type(kind).is_ok_and(|t| t.autonomous)
+    }
+
     pub fn validate(&self, scenario: &Scenario) -> Result<(), String> {
         if scenario.id.is_empty()
             || scenario.tick_ms == 0
@@ -192,21 +454,67 @@ impl Metamodel {
         {
             return Err("invalid simulation identity, tick, or duration".into());
         }
-        let mut ids = BTreeSet::new();
-        for entity in &scenario.entities {
-            if entity.id.is_empty() || !ids.insert(entity.id.clone()) {
+        self.validate_schema()?;
+        self.validate_entities_and_goals(scenario.entities.iter(), &scenario.goals)
+    }
+    pub fn validate_world(&self, world: &World) -> Result<(), String> {
+        self.validate_entities_and_goals(world.entities.values(), &world.goals)
+    }
+    pub fn validate_transition(&self, before: &World, after: &World) -> Result<(), String> {
+        self.validate_world(after)?;
+        let mut resolved_cache: BTreeMap<&str, ResolvedType> = BTreeMap::new();
+        for (id, after_entity) in &after.entities {
+            if let Some(before_entity) = before.entities.get(id) {
+                if before_entity.kind != after_entity.kind {
+                    return Err(format!("entity {id} cannot change kind during simulation"));
+                }
+                if !resolved_cache.contains_key(after_entity.kind.as_str()) {
+                    let resolved = self.resolve_type(&after_entity.kind)?;
+                    resolved_cache.insert(after_entity.kind.as_str(), resolved);
+                }
+                let ty = &resolved_cache[after_entity.kind.as_str()];
+                for (prop_name, spec) in &ty.properties {
+                    if spec.is_descriptor()
+                        && before_entity.properties.get(prop_name)
+                            != after_entity.properties.get(prop_name)
+                    {
+                        return Err(format!(
+                            "descriptor property {id}.{prop_name} cannot be mutated"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn validate_entities_and_goals<'a, I>(&self, entities: I, goals: &[Goal]) -> Result<(), String>
+    where
+        I: IntoIterator<Item = &'a Entity> + Clone,
+    {
+        let mut kinds: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut resolved_cache: BTreeMap<&str, ResolvedType> = BTreeMap::new();
+        for entity in entities.clone() {
+            if entity.id.is_empty() || kinds.insert(entity.id.as_str(), entity.kind.as_str()).is_some()
+            {
                 return Err(format!("duplicate or empty entity id: {}", entity.id));
             }
-            let ty = self
-                .types
-                .get(&entity.kind)
-                .ok_or_else(|| format!("unknown type {}", entity.kind))?;
+            if !resolved_cache.contains_key(entity.kind.as_str()) {
+                let resolved = self.resolve_type(&entity.kind)?;
+                resolved_cache.insert(entity.kind.as_str(), resolved);
+            }
+            let ty = &resolved_cache[entity.kind.as_str()];
+            if ty.abstract_type {
+                return Err(format!(
+                    "cannot instantiate abstract type {} on {}",
+                    entity.kind, entity.id
+                ));
+            }
             for (name, value) in &entity.properties {
-                let expected = ty
+                let spec = ty
                     .properties
                     .get(name)
                     .ok_or_else(|| format!("unknown property {}.{}", entity.kind, name))?;
-                let valid = match expected.as_str() {
+                let valid = match spec.kind() {
                     "string" => value.is_string(),
                     "integer" => value.as_i64().is_some(),
                     "boolean" => value.is_boolean(),
@@ -215,6 +523,25 @@ impl Metamodel {
                 };
                 if !valid {
                     return Err(format!("invalid {}.{}", entity.kind, name));
+                }
+                if let Some(enum_name) = spec.enum_name() {
+                    let allowed = self
+                        .enums
+                        .get(enum_name)
+                        .ok_or_else(|| format!("unknown enum {enum_name}"))?;
+                    let s = value.as_str().unwrap_or_default();
+                    if !allowed.iter().any(|v| v == s) {
+                        return Err(format!(
+                            "invalid enum value '{s}' for {}.{} (enum {enum_name})",
+                            entity.id, name
+                        ));
+                    }
+                }
+                if !spec.inline_values().is_empty() {
+                    let s = value.as_str().unwrap_or_default();
+                    if !spec.inline_values().iter().any(|v| v == s) {
+                        return Err(format!("invalid value '{s}' for {}.{}", entity.id, name));
+                    }
                 }
             }
             if let Some(spatial) = &ty.spatial {
@@ -246,33 +573,65 @@ impl Metamodel {
             }
             if ty
                 .properties
-                .keys()
-                .any(|name| !entity.properties.contains_key(name))
+                .iter()
+                .any(|(name, spec)| !spec.is_optional() && !entity.properties.contains_key(name))
             {
                 return Err(format!("missing property on {}", entity.id));
             }
             if entity
                 .relationships
                 .keys()
-                .any(|name| !ty.relationships.contains(name))
+                .any(|name| !ty.relationships.contains_key(name))
             {
                 return Err(format!("unknown relationship on {}", entity.id));
             }
         }
-        for entity in &scenario.entities {
-            for target in entity.relationships.values().flatten() {
-                if !ids.contains(target) {
-                    return Err(format!("unknown relationship target {target}"));
+        for entity in entities {
+            let ty = &resolved_cache[entity.kind.as_str()];
+            for (rel_name, rel_def) in &ty.relationships {
+                let targets = entity
+                    .relationships
+                    .get(rel_name)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if rel_def.min.is_some_and(|min| targets.len() < min) {
+                    return Err(format!(
+                        "relationship {}.{} requires at least {} target(s)",
+                        entity.id,
+                        rel_name,
+                        rel_def.min.unwrap_or(0)
+                    ));
+                }
+                if rel_def.max.is_some_and(|max| targets.len() > max) {
+                    return Err(format!(
+                        "relationship {}.{} allows at most {} target(s)",
+                        entity.id,
+                        rel_name,
+                        rel_def.max.unwrap_or(0)
+                    ));
+                }
+                for target_id in targets {
+                    let Some(&target_kind) = kinds.get(target_id.as_str()) else {
+                        return Err(format!("unknown relationship target {target_id}"));
+                    };
+                    if let Some(expected_type) = &rel_def.target
+                        && !self.is_subtype(target_kind, expected_type)
+                    {
+                        return Err(format!(
+                            "relationship {}.{} target {} has type {}, expected {}",
+                            entity.id, rel_name, target_id, target_kind, expected_type
+                        ));
+                    }
                 }
             }
         }
-        let goal_ids: BTreeSet<_> = scenario.goals.iter().map(|g| g.id.as_str()).collect();
-        if goal_ids.len() != scenario.goals.len() {
+        let goal_ids: BTreeSet<_> = goals.iter().map(|g| g.id.as_str()).collect();
+        if goal_ids.len() != goals.len() {
             return Err("duplicate goal id".into());
         }
-        for goal in &scenario.goals {
+        for goal in goals {
             if goal.id.is_empty()
-                || !ids.contains(&goal.owner)
+                || !kinds.contains_key(goal.owner.as_str())
                 || goal
                     .dependencies
                     .iter()
@@ -288,7 +647,7 @@ impl Metamodel {
         scenario
             .entities
             .iter()
-            .filter(|e| self.types.get(&e.kind).is_some_and(|t| t.autonomous))
+            .filter(|e| self.is_autonomous_type(&e.kind))
             .map(|e| e.id.clone())
             .collect()
     }
@@ -384,10 +743,7 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
         self.world.tick += 1;
         let before_round = self.world.clone();
         let round_events = self.rules.begin_round(&mut self.world, self.scenario.seed);
-        let mut candidate = self.scenario.clone();
-        candidate.entities = self.world.entities.values().cloned().collect();
-        candidate.goals = self.world.goals.clone();
-        if let Err(reason) = self.model.validate(&candidate) {
+        if let Err(reason) = self.model.validate_transition(&before_round, &self.world) {
             self.world = before_round;
             return Err(format!("round setup violated the metamodel: {reason}"));
         }
@@ -399,7 +755,7 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
             .entities
             .values()
             .filter(|e| {
-                self.model.types.get(&e.kind).is_some_and(|t| t.autonomous)
+                self.model.is_autonomous_type(&e.kind)
                     && self.behaviour.can_act(e)
                     && (!self.world.goals.iter().any(|g| g.owner == e.id)
                         || self
@@ -411,33 +767,49 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
             .map(|e| e.id.clone())
             .collect();
         let scheduled = self.engine.step(&active);
-        for id in self.behaviour.order(scheduled, &self.world) {
+        let scheduled_set: BTreeSet<&str> = scheduled.iter().map(String::as_str).collect();
+        let ordered = self.behaviour.order(scheduled.clone(), &self.world);
+        let mut seen = BTreeSet::new();
+        for id in &ordered {
+            if !scheduled_set.contains(id.as_str()) || !seen.insert(id.as_str()) {
+                return Err(format!(
+                    "behaviour ordering returned unscheduled or duplicate entity {id}"
+                ));
+            }
+        }
+        let uses_co_located = self.behaviour.uses_co_located();
+        let mut positions: Vec<(String, i32, i32)> = Vec::new();
+        let mut positions_dirty = uses_co_located;
+        for id in ordered {
             let Some(agent) = self.world.entities.get(&id).cloned() else {
                 return Err(format!("scheduled unknown entity {id}"));
             };
             if !self.behaviour.can_act(&agent) {
                 continue;
             }
-            if !self
-                .model
-                .types
-                .get(&agent.kind)
-                .is_some_and(|t| t.autonomous)
-            {
+            if !self.model.is_autonomous_type(&agent.kind) {
                 return Err(format!("scheduled passive entity {id}"));
             }
-            let positions: Vec<_> = self
-                .world
-                .entities
-                .values()
-                .filter_map(|e| {
-                    let spatial = self.model.types.get(&e.kind)?.spatial.as_ref()?;
-                    let x = i32::try_from(e.properties.get(&spatial.x)?.as_i64()?).ok()?;
-                    let y = i32::try_from(e.properties.get(&spatial.y)?.as_i64()?).ok()?;
-                    Some((e.id.clone(), x, y))
-                })
-                .collect();
-            let co_located = self.engine.co_located(&positions, &id);
+            let co_located = if uses_co_located {
+                if positions_dirty {
+                    positions = self
+                        .world
+                        .entities
+                        .values()
+                        .filter_map(|e| {
+                            let resolved = self.model.resolve_type(&e.kind).ok()?;
+                            let spatial = resolved.spatial.as_ref()?;
+                            let x = i32::try_from(e.properties.get(&spatial.x)?.as_i64()?).ok()?;
+                            let y = i32::try_from(e.properties.get(&spatial.y)?.as_i64()?).ok()?;
+                            Some((e.id.clone(), x, y))
+                        })
+                        .collect();
+                    positions_dirty = false;
+                }
+                self.engine.co_located(&positions, &id)
+            } else {
+                Vec::new()
+            };
             let observation = Observation {
                 entities: self.world.entities.values().cloned().collect(),
                 tick: self.world.tick,
@@ -480,20 +852,20 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                     .get_mut(&id)
                     .expect("agent was just read")
                     .intention = Some(action.clone());
-                self.emit(
+                if let Err(err) = self.emit(
                     "action.proposed",
                     Some(id.clone()),
                     serde_json::to_value(&action).map_err(|e| e.to_string())?,
-                )?;
+                ) {
+                    self.world = before;
+                    return Err(err);
+                }
                 let capability = action.capability.clone();
                 let result = self
                     .rules
-                    .apply(&mut self.world, action)
+                    .apply(&mut self.world, action, self.scenario.seed)
                     .and_then(|events| {
-                        let mut candidate = self.scenario.clone();
-                        candidate.entities = self.world.entities.values().cloned().collect();
-                        candidate.goals = self.world.goals.clone();
-                        self.model.validate(&candidate)?;
+                        self.model.validate_transition(&before, &self.world)?;
                         Ok(events)
                     });
                 if result.is_err() {
@@ -501,6 +873,9 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                 }
                 match result {
                     Ok(events) => {
+                        if uses_co_located {
+                            positions_dirty = true;
+                        }
                         if let Some(agent) = self.world.entities.get_mut(&id) {
                             agent.intention = None;
                         }
@@ -523,10 +898,7 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
         }
         let before_goals = self.world.clone();
         let goal_events = self.rules.evaluate_goals(&mut self.world);
-        let mut candidate = self.scenario.clone();
-        candidate.entities = self.world.entities.values().cloned().collect();
-        candidate.goals = self.world.goals.clone();
-        if let Err(reason) = self.model.validate(&candidate) {
+        if let Err(reason) = self.model.validate_transition(&before_goals, &self.world) {
             self.world = before_goals;
             return Err(format!("goal evaluation violated the metamodel: {reason}"));
         }
@@ -547,5 +919,169 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
     }
     pub fn tick_ms(&self) -> u64 {
         self.scenario.tick_ms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn composes_layers_and_enforces_inheritance_abstract_enums_and_typed_relationships() {
+        let core: Metamodel = serde_json::from_value(json!({
+            "id": "core",
+            "version": "1.0.0",
+            "types": {
+                "Entity": {
+                    "abstract": true,
+                    "properties": {
+                        "name": { "type": "string", "mutability": "descriptor" }
+                    }
+                },
+                "Side": {
+                    "extends": "Entity",
+                    "autonomous": false
+                }
+            }
+        }))
+        .unwrap();
+        let domain: Metamodel = serde_json::from_value(json!({
+            "id": "domain",
+            "version": "1.0.0",
+            "enums": { "Status": ["OPR", "NOP"] },
+            "types": {
+                "Unit": {
+                    "extends": "Entity",
+                    "autonomous": true,
+                    "properties": {
+                        "status": { "type": "string", "enum": "Status", "mutability": "state" }
+                    },
+                    "relationships": {
+                        "side": { "target": "Side", "min": 1, "max": 1 }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let composed = Metamodel::compose(&[&core, &domain]).unwrap();
+        assert!(composed.is_subtype("Unit", "Entity"));
+        assert!(composed.is_autonomous_type("Unit"));
+
+        let base_scenario = |entities: Vec<Entity>| Scenario {
+            id: "s".into(),
+            seed: 1,
+            tick_ms: 1000,
+            duration_ticks: 10,
+            entities,
+            goals: vec![],
+        };
+        let side = Entity {
+            id: "side-1".into(),
+            kind: "Side".into(),
+            properties: BTreeMap::from([("name".into(), json!("Blue"))]),
+            relationships: BTreeMap::new(),
+            resources: BTreeMap::new(),
+            capabilities: vec![],
+            beliefs: BTreeMap::new(),
+            intention: None,
+        };
+        let unit = Entity {
+            id: "u-1".into(),
+            kind: "Unit".into(),
+            properties: BTreeMap::from([
+                ("name".into(), json!("Alpha")),
+                ("status".into(), json!("OPR")),
+            ]),
+            relationships: BTreeMap::from([("side".into(), vec!["side-1".into()])]),
+            resources: BTreeMap::new(),
+            capabilities: vec![],
+            beliefs: BTreeMap::new(),
+            intention: None,
+        };
+        composed
+            .validate(&base_scenario(vec![side.clone(), unit.clone()]))
+            .unwrap();
+
+        // Reject abstract instantiation
+        let abs = Entity {
+            kind: "Entity".into(),
+            ..side.clone()
+        };
+        assert!(
+            composed
+                .validate(&base_scenario(vec![abs]))
+                .unwrap_err()
+                .contains("abstract")
+        );
+
+        // Reject invalid enum value
+        let mut bad_enum = unit.clone();
+        bad_enum
+            .properties
+            .insert("status".into(), json!("INVALID"));
+        assert!(
+            composed
+                .validate(&base_scenario(vec![side.clone(), bad_enum]))
+                .unwrap_err()
+                .contains("invalid enum value")
+        );
+
+        // Reject missing required relationship (min = 1)
+        let mut missing_rel = unit.clone();
+        missing_rel.relationships.clear();
+        assert!(
+            composed
+                .validate(&base_scenario(vec![side.clone(), missing_rel]))
+                .unwrap_err()
+                .contains("at least 1")
+        );
+
+        // Reject wrong relationship target type
+        let mut wrong_target = unit.clone();
+        wrong_target
+            .relationships
+            .insert("side".into(), vec!["u-1".into()]);
+        assert!(
+            composed
+                .validate(&base_scenario(vec![side.clone(), wrong_target]))
+                .unwrap_err()
+                .contains("expected Side")
+        );
+
+        // Reject descriptor mutation in validate_transition
+        let before = World {
+            entities: BTreeMap::from([
+                (side.id.clone(), side.clone()),
+                (unit.id.clone(), unit.clone()),
+            ]),
+            goals: vec![],
+            tick: 1,
+        };
+        let mut after = before.clone();
+        after
+            .entities
+            .get_mut("u-1")
+            .unwrap()
+            .properties
+            .insert("name".into(), json!("Mutated"));
+        assert!(
+            composed
+                .validate_transition(&before, &after)
+                .unwrap_err()
+                .contains("descriptor property")
+        );
+    }
+
+    #[test]
+    fn detects_inheritance_cycles() {
+        let cyclic: Metamodel = serde_json::from_value(json!({
+            "types": {
+                "A": { "extends": "B" },
+                "B": { "extends": "A" }
+            }
+        }))
+        .unwrap();
+        assert!(cyclic.validate_schema().unwrap_err().contains("cycle"));
     }
 }
