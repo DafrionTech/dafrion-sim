@@ -494,7 +494,10 @@ impl Metamodel {
         let mut kinds: BTreeMap<&str, &str> = BTreeMap::new();
         let mut resolved_cache: BTreeMap<&str, ResolvedType> = BTreeMap::new();
         for entity in entities.clone() {
-            if entity.id.is_empty() || kinds.insert(entity.id.as_str(), entity.kind.as_str()).is_some()
+            if entity.id.is_empty()
+                || kinds
+                    .insert(entity.id.as_str(), entity.kind.as_str())
+                    .is_some()
             {
                 return Err(format!("duplicate or empty entity id: {}", entity.id));
             }

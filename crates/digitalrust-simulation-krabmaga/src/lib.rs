@@ -86,7 +86,10 @@ impl Engine for Krabmaga {
             self.cached_positions.clear();
             self.cached_positions.extend_from_slice(positions);
         }
-        let grid = self.grid.as_ref().expect("spatial grid was just initialized");
+        let grid = self
+            .grid
+            .as_ref()
+            .expect("spatial grid was just initialized");
         let mut ids: Vec<String> = grid
             .get_objects_unbuffered(&Int2D { x: *x, y: *y })
             .unwrap_or_default()
