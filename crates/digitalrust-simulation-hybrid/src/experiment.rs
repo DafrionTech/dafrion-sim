@@ -1,6 +1,6 @@
 //! External experiment configuration schema and human exercise-director interventions.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Scheduled external disruption window applied to a constant SD input variable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,20 +118,29 @@ impl ExperimentConfig {
         if self.sync_interval_ticks == 0 {
             return Err("experiment sync_interval_ticks must be >= 1".into());
         }
+        if self.tick_ms.checked_mul(self.duration_ticks).is_none() {
+            return Err("experiment tick_ms * duration_ticks overflows u64".into());
+        }
         for (k, v) in &self.initial_inputs {
             if !v.is_finite() {
                 return Err(format!("non-finite initial_input for '{k}'"));
             }
         }
+        for (k, v) in &self.shortage_thresholds {
+            if !v.is_finite() {
+                return Err(format!("non-finite shortage_threshold for '{k}'"));
+            }
+        }
+        let mut seen_disruption_ids = BTreeSet::new();
         for d in &self.disruptions {
             if d.id.is_empty() || d.target_variable.is_empty() {
                 return Err("disruption id and target_variable must not be empty".into());
             }
+            if !seen_disruption_ids.insert(d.id.as_str()) {
+                return Err(format!("duplicate disruption id '{}'", d.id));
+            }
             if d.end_tick < d.start_tick {
-                return Err(format!(
-                    "disruption '{}' has end_tick < start_tick",
-                    d.id
-                ));
+                return Err(format!("disruption '{}' has end_tick < start_tick", d.id));
             }
             if !d.override_value.is_finite() || !d.restore_value.is_finite() {
                 return Err(format!("disruption '{}' has non-finite values", d.id));

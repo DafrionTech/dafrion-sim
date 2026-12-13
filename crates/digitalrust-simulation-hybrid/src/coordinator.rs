@@ -1,5 +1,5 @@
 //! Deterministic hybrid System Dynamics + Agent-Based Simulation coordinator (ADR-029).
-use crate::bindings::{BindingDirection, BindingSet};
+use crate::bindings::{AggregationMethod, BindingCategory, BindingDirection, BindingSet};
 use crate::experiment::{
     ExperimentConfig, HumanIntervention, InterventionCommand, RecordedIntervention,
 };
@@ -9,7 +9,7 @@ use digitalrust_simulation::{
     Behaviour, Engine, Event, Lifecycle, Metamodel, Publisher, Rules, Scenario, Simulation, World,
 };
 use serde_json::json;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -132,7 +132,7 @@ impl<P: Publisher> Publisher for EventTapPublisher<P> {
     fn publish(&mut self, event: &Event) -> Result<(), String> {
         let mut guard = self.0.lock().expect("tap lock poisoned");
         let mut adjusted = event.clone();
-        guard.last_sequence = guard.last_sequence.max(adjusted.sequence) + 1;
+        guard.last_sequence += 1;
         adjusted.sequence = guard.last_sequence;
         guard.publisher.publish(&adjusted)?;
         guard.captured.push(adjusted);
@@ -163,8 +163,11 @@ where
     delay_buffer: VecDeque<BTreeMap<String, f64>>,
     current_info_delay: u64,
     non_negative_stocks: Vec<String>,
-    ledger: StockReservationLedger,
+    ledger: Arc<Mutex<StockReservationLedger>>,
     active_disruptions: BTreeMap<String, bool>,
+    active_var_disruptions: BTreeMap<String, BTreeMap<String, f64>>,
+    signal_buffer: BTreeMap<String, Vec<f64>>,
+    director_tick: u64,
 }
 
 impl<S, E, B, R, P, D> HybridCoordinator<S, E, B, R, P, D>
@@ -179,7 +182,7 @@ where
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         model: &Metamodel,
-        scenario: Scenario,
+        mut scenario: Scenario,
         engine: E,
         behaviour: B,
         rules: R,
@@ -192,11 +195,70 @@ where
     ) -> Result<Self, String> {
         config.validate()?;
         let sd_vars = sd.variable_names();
-        bindings.validate(&sd_vars)?;
+        let sd_set: BTreeSet<&str> = sd_vars.iter().map(String::as_str).collect();
+        bindings.validate_with_overridable(&sd_vars, |v| sd.is_overridable(v))?;
+
+        for d in &config.disruptions {
+            if !sd_set.contains(d.target_variable.as_str()) {
+                return Err(format!(
+                    "disruption '{}' targets unknown SD variable '{}'",
+                    d.id, d.target_variable
+                ));
+            }
+            if !sd.is_overridable(&d.target_variable) {
+                return Err(format!(
+                    "disruption '{}' target '{}' is not an overridable SD constant",
+                    d.id, d.target_variable
+                ));
+            }
+        }
+        for v in &config.monitored_variables {
+            if !sd_set.contains(v.as_str()) {
+                return Err(format!("monitored_variable '{v}' not found in SD model"));
+            }
+        }
+        for k in config.shortage_thresholds.keys() {
+            if !sd_set.contains(k.as_str()) {
+                return Err(format!(
+                    "shortage_threshold variable '{k}' not found in SD model"
+                ));
+            }
+            if !config.monitored_variables.is_empty()
+                && !config.monitored_variables.iter().any(|m| m == k)
+            {
+                return Err(format!(
+                    "shortage_threshold variable '{k}' must be included in monitored_variables"
+                ));
+            }
+        }
+        for stock in &non_negative_stocks {
+            if !sd_set.contains(stock.as_str()) {
+                return Err(format!(
+                    "non_negative_stock '{stock}' not found in SD model"
+                ));
+            }
+        }
 
         if !config.initial_inputs.is_empty() {
             sd.apply_initial_inputs(&config.initial_inputs)?;
         }
+
+        let sync_steps =
+            (config.duration_ticks / config.sync_interval_ticks) * config.sync_interval_ticks;
+        let max_sd_time = sd.current_time() + (sync_steps as f64) * sd.dt();
+        if max_sd_time > sd.stop_time() + 1e-9 {
+            return Err(format!(
+                "experiment duration ({} ticks, max SD time {max_sd_time}) exceeds SD stop_time {}",
+                config.duration_ticks,
+                sd.stop_time()
+            ));
+        }
+
+        // Align scenario timing/seed/id with ExperimentConfig so summary & execution never disagree.
+        scenario.id = config.id.clone();
+        scenario.seed = config.seed;
+        scenario.tick_ms = config.tick_ms;
+        scenario.duration_ticks = config.duration_ticks;
 
         let simulation_id = scenario.id.clone();
         let tick_ms = scenario.tick_ms;
@@ -226,9 +288,17 @@ where
             delay_buffer: VecDeque::new(),
             current_info_delay,
             non_negative_stocks,
-            ledger: StockReservationLedger::default(),
+            ledger: Arc::new(Mutex::new(StockReservationLedger::default())),
             active_disruptions: BTreeMap::new(),
+            active_var_disruptions: BTreeMap::new(),
+            signal_buffer: BTreeMap::new(),
+            director_tick: 0,
         })
+    }
+
+    /// Return a shared handle to the coordinator's per-cycle stock reservation ledger.
+    pub fn reservation_ledger(&self) -> Arc<Mutex<StockReservationLedger>> {
+        Arc::clone(&self.ledger)
     }
 
     /// Enqueue a live human exercise-director intervention to be validated and applied.
@@ -242,7 +312,8 @@ where
         let _ = self.tap.drain_captured();
         let initial_sd = self.sd.snapshot(&self.config.monitored_variables)?;
         self.delay_buffer.clear();
-        self.delay_buffer.push_back(initial_sd.clone());
+        self.signal_buffer.clear();
+        self.director_tick = 0;
         let abm_metrics = self.bridge.collect_abm_metrics(&self.simulation.world);
         self.recorder.record(TimeSeriesRow {
             tick: 0,
@@ -273,11 +344,17 @@ where
 
     /// Execute one deterministic synchronization cycle (Section 9).
     pub fn step(&mut self) -> Result<(), String> {
+        if self.simulation.lifecycle == Lifecycle::Ready {
+            return Err("simulation has not been started".into());
+        }
+        self.director_tick += 1;
         let next_tick = self.simulation.world.tick + 1;
-        let sim_time_ms = next_tick * self.tick_ms;
+        let sim_time_ms = next_tick
+            .checked_mul(self.tick_ms)
+            .ok_or_else(|| "simulation time overflow".to_string())?;
 
         // 0. Process due human interventions (even if paused, so Resume/Stop work).
-        let interventions_at_tick = self.process_interventions(next_tick, sim_time_ms)?;
+        let interventions_at_tick = self.process_interventions(self.director_tick, sim_time_ms)?;
         if self.simulation.lifecycle != Lifecycle::Running {
             return Ok(());
         }
@@ -288,7 +365,9 @@ where
         // 1. Read current SD state and update delayed observation buffer.
         let full_sd_state = self.sd.snapshot(&[])?;
         self.delay_buffer.push_back(full_sd_state.clone());
-        let max_buf = (self.current_info_delay as usize) + 1;
+        let max_buf = usize::try_from(self.current_info_delay)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
         while self.delay_buffer.len() > max_buf {
             self.delay_buffer.pop_front();
         }
@@ -299,7 +378,10 @@ where
             .unwrap_or_else(|| full_sd_state.clone());
 
         // Reset per-cycle reservation ledger from authoritative SD state.
-        self.ledger.reset_from_snapshot(&full_sd_state);
+        self.ledger
+            .lock()
+            .expect("ledger lock poisoned")
+            .reset_from_snapshot(&full_sd_state);
 
         // 2. Expose SD variables (authoritative + delayed) to the ABM.
         let mut exposed_sd = BTreeMap::new();
@@ -328,35 +410,71 @@ where
             .bridge
             .collect_abm_signals(&self.simulation.world, &committed_events);
 
-        // 5. Aggregate signals into SD inputs using external bindings and overdraft protection.
+        // 5. Buffer and aggregate signals into SD inputs using external bindings and overdraft protection.
         let mut grouped: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for sig in signals {
             if sig.value.is_finite() {
                 grouped.entry(sig.key).or_default().push(sig.value);
             }
         }
-
         for b in &self.bindings.bindings {
             if b.direction == BindingDirection::AbmToSd
-                && next_tick.is_multiple_of(b.sync_every_ticks)
+                && let Some(vals) = grouped.get(&b.source)
             {
-                let raw = grouped
-                    .get(&b.source)
-                    .map(|vals| b.aggregation.aggregate(vals))
-                    .unwrap_or(0.0);
+                self.signal_buffer
+                    .entry(b.id.clone())
+                    .or_default()
+                    .extend_from_slice(vals);
+            }
+        }
+
+        let is_sd_advance = next_tick.is_multiple_of(self.config.sync_interval_ticks);
+        let window_sd_duration = (self.config.sync_interval_ticks as f64) * self.sd.dt();
+
+        for b in &self.bindings.bindings {
+            if b.direction != BindingDirection::AbmToSd {
+                continue;
+            }
+            let is_pulse = matches!(
+                b.category,
+                BindingCategory::ValidatedWithdrawal
+                    | BindingCategory::CompletedService
+                    | BindingCategory::NewServiceRequest
+            );
+            if next_tick.is_multiple_of(b.sync_every_ticks) {
+                let buffered = self.signal_buffer.remove(&b.id).unwrap_or_default();
+                let raw = b.aggregation.aggregate(&buffered);
                 let safe_val = if let Some(stock) = &b.guarded_stock {
-                    self.ledger.reserve(stock, raw)
+                    let granted = self
+                        .ledger
+                        .lock()
+                        .expect("ledger lock poisoned")
+                        .reserve(stock, raw);
+                    if raw > granted + 1e-6 {
+                        self.recorder.record_conservation_violation();
+                    }
+                    granted
                 } else {
                     raw
                 };
-                self.sd.write_input(&b.target, safe_val)?;
+                let sd_input = if is_pulse
+                    && b.aggregation == AggregationMethod::Sum
+                    && window_sd_duration > 0.0
+                {
+                    safe_val / window_sd_duration
+                } else {
+                    safe_val
+                };
+                self.sd.write_input(&b.target, sd_input)?;
+            } else if is_sd_advance && is_pulse {
+                // Prevent Simlin from re-integrating a stale pulse from an earlier sync tick.
+                self.sd.write_input(&b.target, 0.0)?;
             }
         }
 
         // 6. Advance SD model to next synchronization boundary.
-        if next_tick.is_multiple_of(self.config.sync_interval_ticks) {
-            let next_sd_time = self.sd.current_time()
-                + (self.config.sync_interval_ticks as f64) * self.sd.dt();
+        if is_sd_advance {
+            let next_sd_time = self.sd.current_time() + window_sd_duration;
             self.sd.advance_to(next_sd_time)?;
         }
 
@@ -406,10 +524,21 @@ where
             let should_be_active = tick >= d.start_tick && tick <= d.end_tick;
             let was_active = self.active_disruptions.get(&d.id).copied().unwrap_or(false);
             if should_be_active != was_active {
+                let source_key = format!("scheduled:{}", d.id);
+                let var_sources = self
+                    .active_var_disruptions
+                    .entry(d.target_variable.clone())
+                    .or_default();
                 let val = if should_be_active {
+                    var_sources.insert(source_key, d.override_value);
                     d.override_value
                 } else {
-                    d.restore_value
+                    var_sources.remove(&source_key);
+                    var_sources
+                        .values()
+                        .next_back()
+                        .copied()
+                        .unwrap_or(d.restore_value)
                 };
                 self.sd.write_input(&d.target_variable, val)?;
                 self.active_disruptions
@@ -480,9 +609,9 @@ where
             InterventionCommand::Resume => self.simulation.resume(),
             InterventionCommand::Stop => self.simulation.stop(),
             InterventionCommand::SetInput { variable, value } => {
-                if !value.is_finite() || *value < 0.0 {
+                if !value.is_finite() {
                     return Err(format!(
-                        "intervention value for '{variable}' must be finite and non-negative"
+                        "intervention value for '{variable}' must be finite"
                     ));
                 }
                 self.sd.write_input(variable, *value)
@@ -493,10 +622,20 @@ where
                 override_value,
                 restore_value,
             } => {
+                let var_sources = self
+                    .active_var_disruptions
+                    .entry(variable.clone())
+                    .or_default();
                 let target = if *active {
+                    var_sources.insert("live".into(), *override_value);
                     *override_value
                 } else {
-                    *restore_value
+                    var_sources.remove("live");
+                    var_sources
+                        .values()
+                        .next_back()
+                        .copied()
+                        .unwrap_or(*restore_value)
                 };
                 self.sd.write_input(variable, target)
             }
@@ -507,13 +646,25 @@ where
         }
     }
 
+    fn has_pending_unpause_or_stop(&self) -> bool {
+        self.pending_interventions.iter().any(|i| {
+            matches!(
+                i.command,
+                InterventionCommand::Resume | InterventionCommand::Stop
+            )
+        })
+    }
+
     /// Run all configured ticks in accelerated (as-fast-as-possible) mode.
     pub fn run_accelerated(&mut self) -> Result<ExperimentSummary, String> {
         if self.simulation.lifecycle == Lifecycle::Ready {
             self.start()?;
         }
-        for _ in 0..self.config.duration_ticks {
-            if self.simulation.lifecycle == Lifecycle::Stopped {
+        while self.simulation.world.tick < self.config.duration_ticks
+            && self.simulation.lifecycle != Lifecycle::Stopped
+        {
+            if self.simulation.lifecycle == Lifecycle::Paused && !self.has_pending_unpause_or_stop()
+            {
                 break;
             }
             self.step()?;
@@ -530,8 +681,11 @@ where
             self.start()?;
         }
         let mut next_deadline = Instant::now() + tick_interval;
-        for _ in 0..self.config.duration_ticks {
-            if self.simulation.lifecycle == Lifecycle::Stopped {
+        while self.simulation.world.tick < self.config.duration_ticks
+            && self.simulation.lifecycle != Lifecycle::Stopped
+        {
+            if self.simulation.lifecycle == Lifecycle::Paused && !self.has_pending_unpause_or_stop()
+            {
                 break;
             }
             let now = Instant::now();

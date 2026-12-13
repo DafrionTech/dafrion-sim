@@ -85,11 +85,22 @@ pub struct BindingSet {
 impl BindingSet {
     /// Validate binding uniqueness, sync frequencies, and presence of referenced SD variables.
     pub fn validate(&self, sd_variables: &[String]) -> Result<(), String> {
+        self.validate_with_overridable(sd_variables, |_| true)
+    }
+
+    /// Validate bindings including verifying that `AbmToSd` targets are overridable SD constants.
+    pub fn validate_with_overridable(
+        &self,
+        sd_variables: &[String],
+        is_overridable: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
         if self.id.is_empty() {
             return Err("binding set id must not be empty".into());
         }
         let sd_set: BTreeSet<&str> = sd_variables.iter().map(String::as_str).collect();
         let mut seen_ids = BTreeSet::new();
+        let mut seen_sd_to_abm_targets = BTreeSet::new();
+        let mut seen_abm_to_sd_targets = BTreeSet::new();
         for b in &self.bindings {
             if b.id.is_empty() || !seen_ids.insert(b.id.as_str()) {
                 return Err(format!("duplicate or empty binding id '{}'", b.id));
@@ -98,10 +109,7 @@ impl BindingSet {
                 return Err(format!("binding '{}' has empty source or target", b.id));
             }
             if b.sync_every_ticks == 0 {
-                return Err(format!(
-                    "binding '{}' sync_every_ticks must be >= 1",
-                    b.id
-                ));
+                return Err(format!("binding '{}' sync_every_ticks must be >= 1", b.id));
             }
             match b.direction {
                 BindingDirection::SdToAbm => {
@@ -111,12 +119,30 @@ impl BindingSet {
                             b.id, b.source
                         ));
                     }
+                    if !seen_sd_to_abm_targets.insert(b.target.as_str()) {
+                        return Err(format!(
+                            "duplicate SdToAbm target '{}' on binding '{}'",
+                            b.target, b.id
+                        ));
+                    }
                 }
                 BindingDirection::AbmToSd => {
                     if !sd_set.contains(b.target.as_str()) {
                         return Err(format!(
                             "binding '{}' references unknown SD target variable '{}'",
                             b.id, b.target
+                        ));
+                    }
+                    if !is_overridable(&b.target) {
+                        return Err(format!(
+                            "binding '{}' target '{}' is not an overridable SD constant",
+                            b.id, b.target
+                        ));
+                    }
+                    if !seen_abm_to_sd_targets.insert(b.target.as_str()) {
+                        return Err(format!(
+                            "duplicate AbmToSd target '{}' on binding '{}'",
+                            b.target, b.id
                         ));
                     }
                 }
