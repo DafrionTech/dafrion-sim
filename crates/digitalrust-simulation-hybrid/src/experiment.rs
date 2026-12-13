@@ -128,10 +128,7 @@ impl ExperimentConfig {
                 return Err("disruption id and target_variable must not be empty".into());
             }
             if d.end_tick < d.start_tick {
-                return Err(format!(
-                    "disruption '{}' has end_tick < start_tick",
-                    d.id
-                ));
+                return Err(format!("disruption '{}' has end_tick < start_tick", d.id));
             }
             if !d.override_value.is_finite() || !d.restore_value.is_finite() {
                 return Err(format!("disruption '{}' has non-finite values", d.id));

@@ -355,8 +355,8 @@ where
 
         // 6. Advance SD model to next synchronization boundary.
         if next_tick.is_multiple_of(self.config.sync_interval_ticks) {
-            let next_sd_time = self.sd.current_time()
-                + (self.config.sync_interval_ticks as f64) * self.sd.dt();
+            let next_sd_time =
+                self.sd.current_time() + (self.config.sync_interval_ticks as f64) * self.sd.dt();
             self.sd.advance_to(next_sd_time)?;
         }
 

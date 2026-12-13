@@ -389,7 +389,11 @@ mod tests {
             let csv = coord.recorder.to_csv();
             let json = coord
                 .recorder
-                .to_json_pretty(&coord.config.id, coord.config.seed, &coord.config.shortage_thresholds)
+                .to_json_pretty(
+                    &coord.config.id,
+                    coord.config.seed,
+                    &coord.config.shortage_thresholds,
+                )
                 .unwrap();
             (summary, csv, json)
         };
@@ -402,7 +406,10 @@ mod tests {
         assert_eq!(json1, json2);
         assert_eq!(s1.conservation_violations, 0);
         assert_eq!(s1.total_interventions, 1);
-        assert!(s1.shortage_ticks["ammo"] > 0, "scarcity + disruption should trigger shortage");
+        assert!(
+            s1.shortage_ticks["ammo"] > 0,
+            "scarcity + disruption should trigger shortage"
+        );
         assert!(csv1.contains("sd.ammo") && csv1.contains("abm.abm_inventory_ammo"));
     }
 

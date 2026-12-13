@@ -98,10 +98,7 @@ impl BindingSet {
                 return Err(format!("binding '{}' has empty source or target", b.id));
             }
             if b.sync_every_ticks == 0 {
-                return Err(format!(
-                    "binding '{}' sync_every_ticks must be >= 1",
-                    b.id
-                ));
+                return Err(format!("binding '{}' sync_every_ticks must be >= 1", b.id));
             }
             match b.direction {
                 BindingDirection::SdToAbm => {
