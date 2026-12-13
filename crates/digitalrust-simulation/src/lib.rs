@@ -12,6 +12,7 @@ pub enum PropertyMutability {
     State,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PropertyDef {
     #[serde(rename = "type")]
     pub kind: String,
@@ -65,6 +66,7 @@ impl PropertySpec {
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RelationshipDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -98,6 +100,7 @@ impl Relationships {
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntityType {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomous: Option<bool>,
@@ -117,16 +120,19 @@ pub struct EntityType {
     pub spatial: Option<SpatialProperties>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpatialProperties {
     pub x: String,
     pub y: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Bounds {
     pub minimum: Option<i64>,
     pub maximum: Option<i64>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Metamodel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -322,9 +328,15 @@ impl Metamodel {
                 merged.prefixes.insert(prefix.clone(), uri.clone());
             }
             for (name, values) in &layer.enums {
+                if merged.enums.contains_key(name) {
+                    return Err(format!("duplicate enum definition {name} across layers"));
+                }
                 merged.enums.insert(name.clone(), values.clone());
             }
             for (name, ty) in &layer.types {
+                if merged.types.contains_key(name) {
+                    return Err(format!("duplicate type definition {name} across layers"));
+                }
                 merged.types.insert(name.clone(), ty.clone());
             }
         }
@@ -365,7 +377,7 @@ impl Metamodel {
         }
         chain.reverse();
         let mut autonomous = false;
-        let mut properties = BTreeMap::new();
+        let mut properties: BTreeMap<String, PropertySpec> = BTreeMap::new();
         let mut relationships = BTreeMap::new();
         let mut constraints = BTreeMap::new();
         let mut spatial = None;
@@ -374,6 +386,20 @@ impl Metamodel {
                 autonomous = a;
             }
             for (k, v) in &ty.properties {
+                if let Some(prev) = properties.get(k) {
+                    if prev.kind() != v.kind() {
+                        return Err(format!(
+                            "type {name} cannot change inherited property {k} kind from {} to {}",
+                            prev.kind(),
+                            v.kind()
+                        ));
+                    }
+                    if prev.is_descriptor() && !v.is_descriptor() {
+                        return Err(format!(
+                            "type {name} cannot relax inherited descriptor property {k} to state"
+                        ));
+                    }
+                }
                 properties.insert(k.clone(), v.clone());
             }
             for (k, v) in ty.relationships.to_map() {
@@ -403,11 +429,24 @@ impl Metamodel {
                 return Err(format!("enum {name} must not be empty"));
             }
         }
-        for name in self.types.keys() {
+        for (name, ty) in &self.types {
+            if let Relationships::Names(rel_names) = &ty.relationships {
+                let mut seen_rel = BTreeSet::new();
+                for rel_name in rel_names {
+                    if !seen_rel.insert(rel_name.as_str()) {
+                        return Err(format!("duplicate relationship name {name}.{rel_name}"));
+                    }
+                }
+            }
             let resolved = self.resolve_type(name)?;
             for (prop_name, spec) in &resolved.properties {
                 if !matches!(spec.kind(), "string" | "integer" | "boolean" | "number") {
                     return Err(format!("invalid property type on {name}.{prop_name}"));
+                }
+                if !spec.inline_values().is_empty() && spec.kind() != "string" {
+                    return Err(format!(
+                        "inline values on {name}.{prop_name} require type string"
+                    ));
                 }
                 if let Some(enum_name) = spec.enum_name() {
                     if spec.kind() != "string" {
@@ -415,6 +454,35 @@ impl Metamodel {
                     }
                     if !self.enums.contains_key(enum_name) {
                         return Err(format!("unknown enum {enum_name} on {name}.{prop_name}"));
+                    }
+                }
+            }
+            for (prop_name, bounds) in &resolved.constraints {
+                if let (Some(min), Some(max)) = (bounds.minimum, bounds.maximum)
+                    && min > max
+                {
+                    return Err(format!(
+                        "invalid constraint minimum > maximum on {name}.{prop_name}"
+                    ));
+                }
+                match resolved.properties.get(prop_name) {
+                    Some(spec) if spec.kind() == "integer" => {}
+                    _ => {
+                        return Err(format!(
+                            "constraint on {name}.{prop_name} requires declared integer property"
+                        ));
+                    }
+                }
+            }
+            if let Some(spatial) = &resolved.spatial {
+                for coord in [&spatial.x, &spatial.y] {
+                    match resolved.properties.get(coord) {
+                        Some(spec) if spec.kind() == "integer" => {}
+                        _ => {
+                            return Err(format!(
+                                "spatial coordinate {name}.{coord} requires declared integer property"
+                            ));
+                        }
                     }
                 }
             }
@@ -455,12 +523,39 @@ impl Metamodel {
             return Err("invalid simulation identity, tick, or duration".into());
         }
         self.validate_schema()?;
+        for entity in &scenario.entities {
+            if entity.intention.is_some() {
+                return Err(format!(
+                    "initial entity {} must not have a pending intention",
+                    entity.id
+                ));
+            }
+        }
         self.validate_entities_and_goals(scenario.entities.iter(), &scenario.goals)
     }
     pub fn validate_world(&self, world: &World) -> Result<(), String> {
+        for (key, entity) in &world.entities {
+            if key != &entity.id {
+                return Err(format!(
+                    "world entity key '{key}' does not match entity.id '{}'",
+                    entity.id
+                ));
+            }
+        }
         self.validate_entities_and_goals(world.entities.values(), &world.goals)
     }
     pub fn validate_transition(&self, before: &World, after: &World) -> Result<(), String> {
+        if before.tick != after.tick {
+            return Err(format!(
+                "world.tick cannot be mutated during transition (before {}, after {})",
+                before.tick, after.tick
+            ));
+        }
+        if before.entities.len() != after.entities.len()
+            || !before.entities.keys().eq(after.entities.keys())
+        {
+            return Err("entities cannot be added or removed during simulation".into());
+        }
         self.validate_world(after)?;
         let mut resolved_cache: BTreeMap<&str, ResolvedType> = BTreeMap::new();
         for (id, after_entity) in &after.entities {
@@ -561,13 +656,22 @@ impl Metamodel {
                 }
             }
             for (name, bounds) in &ty.constraints {
-                let n = entity
-                    .properties
-                    .get(name)
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| {
-                        format!("constraint requires integer {}.{}", entity.kind, name)
-                    })?;
+                let Some(val) = entity.properties.get(name) else {
+                    if ty
+                        .properties
+                        .get(name)
+                        .is_some_and(PropertySpec::is_optional)
+                    {
+                        continue;
+                    }
+                    return Err(format!(
+                        "constraint requires integer {}.{}",
+                        entity.kind, name
+                    ));
+                };
+                let n = val.as_i64().ok_or_else(|| {
+                    format!("constraint requires integer {}.{}", entity.kind, name)
+                })?;
                 if bounds.minimum.is_some_and(|min| n < min)
                     || bounds.maximum.is_some_and(|max| n > max)
                 {
@@ -613,7 +717,14 @@ impl Metamodel {
                         rel_def.max.unwrap_or(0)
                     ));
                 }
+                let mut seen_targets = BTreeSet::new();
                 for target_id in targets {
+                    if !seen_targets.insert(target_id.as_str()) {
+                        return Err(format!(
+                            "duplicate relationship target {target_id} on {}.{}",
+                            entity.id, rel_name
+                        ));
+                    }
                     let Some(&target_kind) = kinds.get(target_id.as_str()) else {
                         return Err(format!("unknown relationship target {target_id}"));
                     };
@@ -628,8 +739,8 @@ impl Metamodel {
                 }
             }
         }
-        let goal_ids: BTreeSet<_> = goals.iter().map(|g| g.id.as_str()).collect();
-        if goal_ids.len() != goals.len() {
+        let goal_map: BTreeMap<&str, &Goal> = goals.iter().map(|g| (g.id.as_str(), g)).collect();
+        if goal_map.len() != goals.len() {
             return Err("duplicate goal id".into());
         }
         for goal in goals {
@@ -639,9 +750,36 @@ impl Metamodel {
                     .dependencies
                     .iter()
                     .chain(&goal.subgoals)
-                    .any(|id| !goal_ids.contains(id.as_str()))
+                    .any(|id| id == &goal.id || !goal_map.contains_key(id.as_str()))
             {
                 return Err(format!("invalid goal {}", goal.id));
+            }
+        }
+        // Detect cycles across goal dependencies and subgoals.
+        let mut color: BTreeMap<&str, u8> = BTreeMap::new(); // 0=unvisited, 1=visiting, 2=done
+        fn has_goal_cycle<'a>(
+            id: &'a str,
+            goal_map: &BTreeMap<&'a str, &'a Goal>,
+            color: &mut BTreeMap<&'a str, u8>,
+        ) -> bool {
+            color.insert(id, 1);
+            if let Some(goal) = goal_map.get(id) {
+                for next in goal.dependencies.iter().chain(&goal.subgoals) {
+                    match color.get(next.as_str()).copied().unwrap_or(0) {
+                        1 => return true,
+                        0 if has_goal_cycle(next.as_str(), goal_map, color) => return true,
+                        _ => {}
+                    }
+                }
+            }
+            color.insert(id, 2);
+            false
+        }
+        for goal in goals {
+            if color.get(goal.id.as_str()).copied().unwrap_or(0) == 0
+                && has_goal_cycle(goal.id.as_str(), &goal_map, &mut color)
+            {
+                return Err(format!("goal cycle involving {}", goal.id));
             }
         }
         Ok(())
@@ -688,22 +826,28 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
         })
     }
     fn emit(&mut self, kind: &str, entity: Option<String>, payload: Value) -> Result<(), String> {
-        self.sequence += 1;
+        let sim_time_ms = self
+            .world
+            .tick
+            .checked_mul(self.scenario.tick_ms)
+            .ok_or_else(|| "simulation time overflow".to_string())?;
+        let next_sequence = self.sequence + 1;
         self.publisher.publish(&Event {
             simulation_id: self.scenario.id.clone(),
             entity_id: entity,
             event_type: kind.into(),
-            simulation_time_ms: self.world.tick * self.scenario.tick_ms,
-            sequence: self.sequence,
+            simulation_time_ms: sim_time_ms,
+            sequence: next_sequence,
             synthetic_exercise: true,
             payload,
-        })
+        })?;
+        self.sequence = next_sequence;
+        Ok(())
     }
     pub fn start(&mut self) -> Result<(), String> {
         if self.lifecycle != Lifecycle::Ready {
             return Err("simulation already started".into());
         }
-        self.lifecycle = Lifecycle::Running;
         self.emit(
             "simulation.started",
             None,
@@ -716,38 +860,43 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                 serde_json::to_value(e).map_err(|e| e.to_string())?,
             )?;
         }
+        self.lifecycle = Lifecycle::Running;
         Ok(())
     }
     pub fn pause(&mut self) -> Result<(), String> {
         if self.lifecycle != Lifecycle::Running {
             return Err("simulation is not running".into());
         }
+        self.emit("simulation.paused", None, Value::Null)?;
         self.lifecycle = Lifecycle::Paused;
-        self.emit("simulation.paused", None, Value::Null)
+        Ok(())
     }
     pub fn resume(&mut self) -> Result<(), String> {
         if self.lifecycle != Lifecycle::Paused {
             return Err("simulation is not paused".into());
         }
+        self.emit("simulation.resumed", None, Value::Null)?;
         self.lifecycle = Lifecycle::Running;
-        self.emit("simulation.resumed", None, Value::Null)
+        Ok(())
     }
     pub fn stop(&mut self) -> Result<(), String> {
         if self.lifecycle == Lifecycle::Stopped {
             return Err("simulation already stopped".into());
         }
+        self.emit("simulation.stopped", None, Value::Null)?;
         self.lifecycle = Lifecycle::Stopped;
-        self.emit("simulation.stopped", None, Value::Null)
+        Ok(())
     }
     pub fn tick(&mut self) -> Result<(), String> {
         if self.lifecycle != Lifecycle::Running {
             return Err("simulation is not running".into());
         }
+        let saved_world = self.world.clone();
         self.world.tick += 1;
         let before_round = self.world.clone();
         let round_events = self.rules.begin_round(&mut self.world, self.scenario.seed);
         if let Err(reason) = self.model.validate_transition(&before_round, &self.world) {
-            self.world = before_round;
+            self.world = saved_world;
             return Err(format!("round setup violated the metamodel: {reason}"));
         }
         for (kind, entity, payload) in round_events {
@@ -769,8 +918,12 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
             })
             .map(|e| e.id.clone())
             .collect();
+        let active_set: BTreeSet<&str> = active.iter().map(String::as_str).collect();
         let scheduled = self.engine.step(&active);
         let scheduled_set: BTreeSet<&str> = scheduled.iter().map(String::as_str).collect();
+        if scheduled_set.len() != scheduled.len() || !scheduled_set.is_subset(&active_set) {
+            return Err("engine returned duplicate or inactive entity".into());
+        }
         let ordered = self.behaviour.order(scheduled.clone(), &self.world);
         let mut seen = BTreeSet::new();
         for id in &ordered {
@@ -779,6 +932,9 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                     "behaviour ordering returned unscheduled or duplicate entity {id}"
                 ));
             }
+        }
+        if ordered.len() != scheduled_set.len() {
+            return Err("behaviour ordering omitted one or more scheduled entities".into());
         }
         let uses_co_located = self.behaviour.uses_co_located();
         let mut positions: Vec<(String, i32, i32)> = Vec::new();
@@ -813,7 +969,7 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
             } else {
                 Vec::new()
             };
-            let observation = Observation {
+            let mut observation = Observation {
                 entities: self.world.entities.values().cloned().collect(),
                 tick: self.world.tick,
                 co_located,
@@ -825,6 +981,9 @@ impl<E: Engine, B: Behaviour, R: Rules, P: Publisher> Simulation<E, B, R, P> {
                     .get_mut(&id)
                     .expect("agent was just read")
                     .beliefs = beliefs.clone();
+                if let Some(obs_agent) = observation.entities.iter_mut().find(|e| e.id == id) {
+                    obs_agent.beliefs = beliefs.clone();
+                }
                 self.emit(
                     "agent.beliefs",
                     Some(id.clone()),
@@ -1086,5 +1245,303 @@ mod tests {
         }))
         .unwrap();
         assert!(cyclic.validate_schema().unwrap_err().contains("cycle"));
+    }
+
+    #[test]
+    fn denies_unknown_fields_and_validates_schema_invariants() {
+        // Unknown field in PropertyDef
+        let bad: Result<Metamodel, _> = serde_json::from_value(json!({
+            "types": {
+                "Unit": {
+                    "properties": {
+                        "name": { "type": "string", "mutablity": "descriptor" }
+                    }
+                }
+            }
+        }));
+        assert!(bad.is_err());
+
+        // Min > max constraint rejected
+        let bad_bounds: Metamodel = serde_json::from_value(json!({
+            "types": {
+                "Unit": {
+                    "properties": { "hp": "integer" },
+                    "constraints": { "hp": { "minimum": 10, "maximum": 5 } }
+                }
+            }
+        }))
+        .unwrap();
+        assert!(
+            bad_bounds
+                .validate_schema()
+                .unwrap_err()
+                .contains("minimum > maximum")
+        );
+
+        // Relaxing descriptor mutability in subtype rejected
+        let bad_sub: Metamodel = serde_json::from_value(json!({
+            "types": {
+                "Base": {
+                    "properties": {
+                        "id_code": { "type": "string", "mutability": "descriptor" }
+                    }
+                },
+                "Child": {
+                    "extends": "Base",
+                    "properties": {
+                        "id_code": { "type": "string", "mutability": "state" }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        assert!(
+            bad_sub
+                .validate_schema()
+                .unwrap_err()
+                .contains("relax inherited descriptor")
+        );
+
+        // Duplicate type across layers rejected by compose
+        let a: Metamodel = serde_json::from_value(json!({
+            "types": { "Unit": { "properties": { "hp": "integer" } } }
+        }))
+        .unwrap();
+        let b: Metamodel = serde_json::from_value(json!({
+            "types": { "Unit": { "properties": { "hp": "integer" } } }
+        }))
+        .unwrap();
+        assert!(
+            Metamodel::compose(&[&a, &b])
+                .unwrap_err()
+                .contains("duplicate type")
+        );
+    }
+
+    #[test]
+    fn optional_constrained_property_and_goal_cycles_and_transition_invariants() {
+        let model: Metamodel = serde_json::from_value(json!({
+            "types": {
+                "Unit": {
+                    "autonomous": true,
+                    "properties": {
+                        "hp": { "type": "integer", "optional": true }
+                    },
+                    "constraints": {
+                        "hp": { "minimum": 0, "maximum": 10 }
+                    },
+                    "relationships": {
+                        "allies": { "target": "Unit" }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let u1 = Entity {
+            id: "u1".into(),
+            kind: "Unit".into(),
+            properties: BTreeMap::new(), // optional hp omitted
+            relationships: BTreeMap::new(),
+            resources: BTreeMap::new(),
+            capabilities: vec!["act".into()],
+            beliefs: BTreeMap::new(),
+            intention: None,
+        };
+        let scenario = Scenario {
+            id: "s1".into(),
+            seed: 1,
+            tick_ms: 100,
+            duration_ticks: 5,
+            entities: vec![u1.clone()],
+            goals: vec![],
+        };
+        model.validate(&scenario).unwrap();
+
+        // Duplicate relationship target rejected
+        let mut dup_rel = scenario.clone();
+        dup_rel.entities[0]
+            .relationships
+            .insert("allies".into(), vec!["u1".into(), "u1".into()]);
+        assert!(
+            model
+                .validate(&dup_rel)
+                .unwrap_err()
+                .contains("duplicate relationship target")
+        );
+
+        // Goal cycle rejected
+        let mut cyclic_goals = scenario.clone();
+        cyclic_goals.goals = vec![
+            Goal {
+                id: "g1".into(),
+                owner: "u1".into(),
+                priority: 1,
+                target: json!(1),
+                success: json!(1),
+                deadline: None,
+                progress: 0,
+                status: GoalStatus::Active,
+                dependencies: vec!["g2".into()],
+                subgoals: vec![],
+            },
+            Goal {
+                id: "g2".into(),
+                owner: "u1".into(),
+                priority: 1,
+                target: json!(1),
+                success: json!(1),
+                deadline: None,
+                progress: 0,
+                status: GoalStatus::Active,
+                dependencies: vec!["g1".into()],
+                subgoals: vec![],
+            },
+        ];
+        assert!(
+            model
+                .validate(&cyclic_goals)
+                .unwrap_err()
+                .contains("goal cycle")
+        );
+
+        // Transition rejects tick mutation, entity removal, and key/id mismatch
+        let before = World {
+            entities: BTreeMap::from([("u1".into(), u1.clone())]),
+            goals: vec![],
+            tick: 1,
+        };
+        let mut tick_mut = before.clone();
+        tick_mut.tick = 2;
+        assert!(
+            model
+                .validate_transition(&before, &tick_mut)
+                .unwrap_err()
+                .contains("world.tick")
+        );
+        let mut removed = before.clone();
+        removed.entities.clear();
+        assert!(
+            model
+                .validate_transition(&before, &removed)
+                .unwrap_err()
+                .contains("added or removed")
+        );
+        let mut mismatched = before.clone();
+        mismatched.entities.get_mut("u1").unwrap().id = "u2".into();
+        assert!(
+            model
+                .validate_world(&mismatched)
+                .unwrap_err()
+                .contains("does not match")
+        );
+    }
+
+    #[test]
+    fn simulation_lifecycle_atomic_on_publisher_error_and_belief_observation_consistent() {
+        struct FailOncePub {
+            fail: bool,
+            events: Vec<Event>,
+        }
+        impl Publisher for FailOncePub {
+            fn publish(&mut self, event: &Event) -> Result<(), String> {
+                if self.fail {
+                    self.fail = false;
+                    return Err("injected publish error".into());
+                }
+                self.events.push(event.clone());
+                Ok(())
+            }
+        }
+        struct SimpleEngine;
+        impl Engine for SimpleEngine {
+            fn step(&mut self, active: &[String]) -> Vec<String> {
+                active.to_vec()
+            }
+            fn co_located(&mut self, _: &[(String, i32, i32)], _: &str) -> Vec<String> {
+                vec![]
+            }
+        }
+        struct CheckBeliefBehaviour;
+        impl Behaviour for CheckBeliefBehaviour {
+            fn observe(&self, _agent: &Entity, _obs: &Observation) -> BTreeMap<String, Value> {
+                BTreeMap::from([("seen".into(), json!(true))])
+            }
+            fn propose(
+                &self,
+                agent: &Entity,
+                observation: &Observation,
+                _goals: &[Goal],
+                _seed: u64,
+            ) -> Option<Action> {
+                // Verify observation.entities has the updated belief for agent
+                let obs_self = observation.entities.iter().find(|e| e.id == agent.id)?;
+                assert_eq!(obs_self.beliefs, agent.beliefs);
+                Some(Action {
+                    actor: agent.id.clone(),
+                    capability: "ping".into(),
+                    payload: Value::Null,
+                })
+            }
+        }
+        struct NoopRules;
+        impl Rules for NoopRules {
+            fn apply(
+                &mut self,
+                _world: &mut World,
+                _action: Action,
+                _seed: u64,
+            ) -> Result<Vec<(String, Option<String>, Value)>, String> {
+                Ok(vec![])
+            }
+            fn evaluate_goals(
+                &mut self,
+                _world: &mut World,
+            ) -> Vec<(String, Option<String>, Value)> {
+                vec![]
+            }
+        }
+
+        let model: Metamodel = serde_json::from_value(json!({
+            "types": { "Agent": { "autonomous": true } }
+        }))
+        .unwrap();
+        let scenario = Scenario {
+            id: "sim-1".into(),
+            seed: 7,
+            tick_ms: 100,
+            duration_ticks: 2,
+            entities: vec![Entity {
+                id: "a1".into(),
+                kind: "Agent".into(),
+                properties: BTreeMap::new(),
+                relationships: BTreeMap::new(),
+                resources: BTreeMap::new(),
+                capabilities: vec!["ping".into()],
+                beliefs: BTreeMap::new(),
+                intention: None,
+            }],
+            goals: vec![],
+        };
+        let mut sim = Simulation::new(
+            &model,
+            scenario,
+            SimpleEngine,
+            CheckBeliefBehaviour,
+            NoopRules,
+            FailOncePub {
+                fail: true,
+                events: vec![],
+            },
+        )
+        .unwrap();
+
+        // Failed start must keep lifecycle Ready so retry works
+        assert!(sim.start().is_err());
+        assert_eq!(sim.lifecycle, Lifecycle::Ready);
+        sim.start().unwrap();
+        assert_eq!(sim.lifecycle, Lifecycle::Running);
+        sim.tick().unwrap();
+        assert_eq!(sim.world.tick, 1);
     }
 }

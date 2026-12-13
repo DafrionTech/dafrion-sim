@@ -3,7 +3,7 @@ use simlin_engine::common::Ident;
 use simlin_engine::db::{LtmOverlay, SimlinDb};
 use simlin_engine::queue_compile::compile_sim;
 use simlin_engine::{CompiledSimulation, Vm};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::sync::Arc;
 
@@ -19,6 +19,10 @@ pub trait SystemDynamicsEngine {
     fn stop_time(&self) -> f64;
     /// Read the current value of a stock, flow, or auxiliary variable.
     fn read(&self, name: &str) -> Result<f64, String>;
+    /// Return whether `name` is an overridable constant input variable.
+    fn is_overridable(&self, _name: &str) -> bool {
+        true
+    }
     /// Write an external or ABM-derived input to a constant auxiliary variable.
     fn write_input(&mut self, name: &str, value: f64) -> Result<(), String>;
     /// Apply initial constant overrides (including initial stock parameters) and evaluate `t = start`.
@@ -52,6 +56,7 @@ pub struct SimlinAdapter {
     compiled: Arc<CompiledSimulation>,
     vm: Vm,
     offsets: BTreeMap<String, usize>,
+    overridable: BTreeSet<String>,
     current_time: f64,
     start_time: f64,
     stop_time: f64,
@@ -64,6 +69,11 @@ impl SimlinAdapter {
         let mut reader = BufReader::new(xmile.as_bytes());
         let datamodel = simlin_engine::open_xmile(&mut reader)
             .map_err(|e| format!("failed to parse XMILE: {e}"))?;
+        if datamodel.sim_specs.sim_method != simlin_engine::datamodel::SimMethod::Euler {
+            return Err(
+                "unsupported XMILE integration method; ADR-029 requires Euler integration".into(),
+            );
+        }
         let mut db = SimlinDb::default();
         let source = db.sync(&datamodel);
         let build = compile_sim(&mut db, source, &datamodel, "main", LtmOverlay::Off)
@@ -77,14 +87,23 @@ impl SimlinAdapter {
             simlin_engine::datamodel::Dt::Dt(v) => v,
             simlin_engine::datamodel::Dt::Reciprocal(r) => 1.0 / r,
         };
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(format!("invalid XMILE dt: {dt}"));
+        }
         vm.run_initials()
             .map_err(|e| format!("failed to evaluate Simlin initials: {e}"))?;
 
         let mut offsets = BTreeMap::new();
+        let mut overridable = BTreeSet::new();
+        let mut probe = Vm::new(compiled.clone())
+            .map_err(|e| format!("failed to initialize Simlin probe VM: {e}"))?;
         for name in vm.names_as_strs() {
             if !name.starts_with('$')
                 && let Some(off) = vm.get_offset(&Ident::new(&name))
             {
+                if probe.set_value_by_offset(off, 0.0).is_ok() {
+                    overridable.insert(name.clone());
+                }
                 offsets.insert(name, off);
             }
         }
@@ -93,6 +112,7 @@ impl SimlinAdapter {
             compiled,
             vm,
             offsets,
+            overridable,
             current_time: start_time,
             start_time,
             stop_time,
@@ -102,14 +122,7 @@ impl SimlinAdapter {
 
     /// Return whether `name` is an overridable constant auxiliary in the compiled XMILE model.
     pub fn is_overridable(&self, name: &str) -> bool {
-        let Some(&off) = self.offsets.get(name) else {
-            return false;
-        };
-        let mut probe = match Vm::new(self.compiled.clone()) {
-            Ok(vm) => vm,
-            Err(_) => return false,
-        };
-        probe.set_value_by_offset(off, 0.0).is_ok()
+        self.overridable.contains(name)
     }
 }
 
@@ -140,6 +153,10 @@ impl SystemDynamicsEngine for SimlinAdapter {
             return Err(format!("non-finite SD value for '{name}': {val}"));
         }
         Ok(val)
+    }
+
+    fn is_overridable(&self, name: &str) -> bool {
+        self.overridable.contains(name)
     }
 
     fn write_input(&mut self, name: &str, value: f64) -> Result<(), String> {
@@ -184,10 +201,19 @@ impl SystemDynamicsEngine for SimlinAdapter {
         if (next_time - self.current_time).abs() < 1e-12 {
             return Ok(());
         }
-        // `Vm::run_to(end)` evaluates every step at or before `end` and integrates each to
-        // `step + dt`. Passing `next_time - dt` integrates up to `next_time` exactly.
+        let delta = next_time - self.current_time;
+        if delta < self.dt - 1e-9 {
+            return Err(format!(
+                "sub-dt SD advance ({delta} < dt {}) is not supported",
+                self.dt
+            ));
+        }
+        // `Vm::run_to(end)` integrates every step with `t <= end` to `t + dt`.
+        // Using `next_time - 0.5 * dt` centers the threshold between `next_time - dt` and
+        // `next_time`, preventing 1-ULP floating-point drift from skipping or double-stepping
+        // on non-power-of-two `dt` values (e.g. 0.1, 0.2, 0.3).
         self.vm
-            .run_to(next_time - self.dt)
+            .run_to(next_time - 0.5 * self.dt)
             .map_err(|e| format!("Simlin advance_to({next_time}) failed: {e}"))?;
         self.current_time = next_time;
         Ok(())

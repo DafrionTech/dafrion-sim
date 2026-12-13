@@ -84,8 +84,11 @@ impl TimeSeriesRecorder {
             let mut first_shortage_tick: Option<u64> = None;
             let mut recovered_after: Option<u64> = None;
             for row in &self.rows {
+                if row.tick == 0 {
+                    continue;
+                }
                 if let Some(&val) = row.sd_values.get(var) {
-                    if val <= threshold {
+                    if val < threshold {
                         count += 1;
                         if first_shortage_tick.is_none() {
                             first_shortage_tick = Some(row.tick);
@@ -139,14 +142,23 @@ impl TimeSeriesRecorder {
         let sd_cols: Vec<String> = sd_cols.into_iter().collect();
         let abm_cols: Vec<String> = abm_cols.into_iter().collect();
 
+        fn csv_col(prefix: &str, name: &str) -> String {
+            let full = format!("{prefix}{name}");
+            if full.contains([',', '"', '\n', '\r']) {
+                format!("\"{}\"", full.replace('"', "\"\""))
+            } else {
+                full
+            }
+        }
+
         let mut out = String::from("tick,simulation_time_ms,sd_time,interventions_at_tick");
         for col in &sd_cols {
-            out.push_str(",sd.");
-            out.push_str(col);
+            out.push(',');
+            out.push_str(&csv_col("sd.", col));
         }
         for col in &abm_cols {
-            out.push_str(",abm.");
-            out.push_str(col);
+            out.push(',');
+            out.push_str(&csv_col("abm.", col));
         }
         out.push('\n');
 

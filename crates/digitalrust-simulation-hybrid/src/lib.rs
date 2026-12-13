@@ -134,8 +134,25 @@ mod tests {
         }
     }
 
-    struct WorkerRules;
+    #[derive(Default)]
+    struct WorkerRules {
+        ledger: StockReservationLedger,
+    }
     impl Rules for WorkerRules {
+        fn begin_round(
+            &mut self,
+            world: &mut World,
+            _seed: u64,
+        ) -> Vec<(String, Option<String>, Value)> {
+            let ammo = world
+                .entities
+                .values()
+                .find_map(|e| e.beliefs.get("sd_ammo").and_then(Value::as_f64))
+                .unwrap_or(0.0);
+            self.ledger
+                .reset_from_snapshot(&BTreeMap::from([("ammo".into(), ammo)]));
+            Vec::new()
+        }
         fn apply(
             &mut self,
             world: &mut World,
@@ -148,12 +165,16 @@ mod tests {
                 .ok_or_else(|| "missing actor".to_string())?;
             match action.capability.as_str() {
                 "withdraw" => {
-                    let amt = action.payload["amount"].as_i64().unwrap_or(0);
-                    *entity.resources.entry("ammo".into()).or_insert(0) += amt;
+                    let req = action.payload["amount"].as_i64().unwrap_or(0).max(0);
+                    let granted = self.ledger.reserve("ammo", req as f64).floor() as i64;
+                    if granted <= 0 {
+                        return Err("insufficient SD ammo stock".into());
+                    }
+                    *entity.resources.entry("ammo".into()).or_insert(0) += granted;
                     Ok(vec![(
                         "resource.withdrawn".into(),
                         Some(action.actor),
-                        json!({ "amount": amt }),
+                        json!({ "amount": granted }),
                     )])
                 }
                 "request_supply" => Ok(vec![(
@@ -376,7 +397,7 @@ mod tests {
                 mvp_scenario(),
                 SimpleEngine,
                 WorkerBehaviour,
-                WorkerRules,
+                WorkerRules::default(),
                 SinkPublisher(Vec::new()),
                 sd,
                 mvp_bindings(),
@@ -421,5 +442,198 @@ mod tests {
         assert_eq!(ledger.reserve("ammo", 4.0), 2.0);
         assert_eq!(ledger.reserve("ammo", 1.0), 0.0);
         assert_eq!(ledger.remaining("ammo"), 0.0);
+    }
+
+    #[test]
+    fn simlin_adapter_dt_0_1_has_no_float_drift() {
+        let xmile = MVP_XMILE
+            .replace("<stop>100</stop>", "<stop>10</stop>")
+            .replace("<dt>1</dt>", "<dt>0.1</dt>");
+        let mut sd = SimlinAdapter::from_xmile(&xmile).unwrap();
+        // Constant replenishment 2.0, withdrawal 1.0 => net +1.0/time unit = +0.1/step.
+        sd.write_input("abm_ammo_withdrawal", 1.0).unwrap();
+        for step in 1..=25 {
+            let target = (step as f64) * 0.1;
+            sd.advance_to(target).unwrap();
+            let expected = 20.0 + (step as f64) * 0.1;
+            let actual = sd.read("ammo").unwrap();
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "step {step}: expected {expected}, got {actual}"
+            );
+        }
+        // Sub-dt advance must be rejected
+        assert!(sd.advance_to(sd.current_time() + 0.01).is_err());
+    }
+
+    #[test]
+    fn scheduled_pause_and_resume_do_not_deadlock() {
+        let sd = SimlinAdapter::from_xmile(MVP_XMILE).unwrap();
+        let config = ExperimentConfig {
+            id: "pause-resume".into(),
+            name: "Pause/Resume".into(),
+            description: String::new(),
+            seed: 1,
+            duration_ticks: 5,
+            tick_ms: 1000,
+            sync_interval_ticks: 1,
+            initial_inputs: BTreeMap::new(),
+            disruptions: vec![],
+            information_delay_ticks: 0,
+            scheduled_interventions: vec![
+                HumanIntervention {
+                    id: "p1".into(),
+                    tick: 2,
+                    actor: "director".into(),
+                    command: InterventionCommand::Pause,
+                    note: None,
+                },
+                HumanIntervention {
+                    id: "r1".into(),
+                    tick: 4,
+                    actor: "director".into(),
+                    command: InterventionCommand::Resume,
+                    note: None,
+                },
+            ],
+            monitored_variables: vec!["ammo".into()],
+            shortage_thresholds: BTreeMap::new(),
+        };
+        let mut coord = HybridCoordinator::new(
+            &mvp_metamodel(),
+            mvp_scenario(),
+            SimpleEngine,
+            WorkerBehaviour,
+            WorkerRules::default(),
+            SinkPublisher(Vec::new()),
+            sd,
+            mvp_bindings(),
+            config,
+            WorkerBridge,
+            vec!["ammo".into()],
+        )
+        .unwrap();
+        let summary = coord.run_accelerated().unwrap();
+        assert_eq!(summary.total_ticks, 5);
+        assert_eq!(summary.total_interventions, 2);
+    }
+
+    #[test]
+    fn startup_validation_rejects_bad_bindings_and_disruptions() {
+        let sd = SimlinAdapter::from_xmile(MVP_XMILE).unwrap();
+        let mut bad_bindings = mvp_bindings();
+        // Binding to stock "ammo" (not an overridable constant) must fail at startup
+        bad_bindings.bindings.push(BindingSpec {
+            id: "bad-stock-write".into(),
+            category: BindingCategory::ValidatedWithdrawal,
+            direction: BindingDirection::AbmToSd,
+            source: "x".into(),
+            target: "ammo".into(),
+            unit: "u".into(),
+            aggregation: AggregationMethod::Sum,
+            sync_every_ticks: 1,
+            guarded_stock: None,
+        });
+        assert!(
+            bad_bindings
+                .validate_with_overridable(&sd.variable_names(), |v| sd.is_overridable(v))
+                .unwrap_err()
+                .contains("not an overridable")
+        );
+
+        let dup_disruption = ExperimentConfig {
+            id: "bad-exp".into(),
+            name: "Bad".into(),
+            description: String::new(),
+            seed: 1,
+            duration_ticks: 5,
+            tick_ms: 1000,
+            sync_interval_ticks: 1,
+            initial_inputs: BTreeMap::new(),
+            disruptions: vec![
+                DisruptionSpec {
+                    id: "d1".into(),
+                    target_variable: "supply_disrupted".into(),
+                    start_tick: 1,
+                    end_tick: 2,
+                    override_value: 1.0,
+                    restore_value: 0.0,
+                    description: String::new(),
+                },
+                DisruptionSpec {
+                    id: "d1".into(),
+                    target_variable: "supply_disrupted".into(),
+                    start_tick: 2,
+                    end_tick: 3,
+                    override_value: 1.0,
+                    restore_value: 0.0,
+                    description: String::new(),
+                },
+            ],
+            information_delay_ticks: 0,
+            scheduled_interventions: vec![],
+            monitored_variables: vec![],
+            shortage_thresholds: BTreeMap::new(),
+        };
+        assert!(
+            dup_disruption
+                .validate()
+                .unwrap_err()
+                .contains("duplicate disruption id")
+        );
+    }
+
+    #[test]
+    fn information_delay_exposes_lagged_sd_values() {
+        let sd = SimlinAdapter::from_xmile(MVP_XMILE).unwrap();
+        let config = ExperimentConfig {
+            id: "delay-test".into(),
+            name: "Delay".into(),
+            description: String::new(),
+            seed: 1,
+            duration_ticks: 6,
+            tick_ms: 1000,
+            sync_interval_ticks: 1,
+            initial_inputs: BTreeMap::from([("external_replenishment_rate".into(), 0.0)]),
+            disruptions: vec![],
+            information_delay_ticks: 2,
+            scheduled_interventions: vec![],
+            monitored_variables: vec!["ammo".into()],
+            shortage_thresholds: BTreeMap::new(),
+        };
+        let mut coord = HybridCoordinator::new(
+            &mvp_metamodel(),
+            mvp_scenario(),
+            SimpleEngine,
+            WorkerBehaviour,
+            WorkerRules::default(),
+            SinkPublisher(Vec::new()),
+            sd,
+            mvp_bindings(),
+            config,
+            WorkerBridge,
+            vec!["ammo".into()],
+        )
+        .unwrap();
+        coord.start().unwrap();
+        let mut live_history = Vec::new();
+        for _ in 0..5 {
+            coord.step().unwrap();
+            let w1 = &coord.simulation.world.entities["w1"];
+            let live = w1.beliefs["sd_ammo"].as_f64().unwrap();
+            let delayed = w1.beliefs["sd_ammo_delayed"].as_f64().unwrap();
+            live_history.push(live);
+            if live_history.len() > 2 {
+                let expected_delayed = live_history[live_history.len() - 3];
+                assert!(
+                    (delayed - expected_delayed).abs() < 1e-6,
+                    "delayed {delayed} should match value 2 ticks earlier ({expected_delayed}), live={live}"
+                );
+                assert!(
+                    delayed > live,
+                    "delayed stock should lag behind depleted live stock"
+                );
+            }
+        }
     }
 }

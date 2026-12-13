@@ -78,7 +78,21 @@ impl Engine for Krabmaga {
             return Vec::new();
         };
         if self.grid.is_none() || self.cached_positions != positions {
-            let grid = SparseGrid2D::<usize>::new(i32::MAX, i32::MAX);
+            let max_x = positions
+                .iter()
+                .map(|(_, px, _)| (*px).unsigned_abs())
+                .max()
+                .unwrap_or(0)
+                .min((i32::MAX - 1) as u32) as i32
+                + 1;
+            let max_y = positions
+                .iter()
+                .map(|(_, _, py)| (*py).unsigned_abs())
+                .max()
+                .unwrap_or(0)
+                .min((i32::MAX - 1) as u32) as i32
+                + 1;
+            let grid = SparseGrid2D::<usize>::new(max_x, max_y);
             for (i, (_, px, py)) in positions.iter().enumerate() {
                 grid.set_object_location(i, &Int2D { x: *px, y: *py });
             }
@@ -103,6 +117,10 @@ impl Engine for Krabmaga {
     }
     fn step(&mut self, active: &[String]) -> Vec<String> {
         let desired: BTreeSet<String> = active.iter().cloned().collect();
+        if desired.is_empty() && self.scheduled.is_empty() {
+            self.schedule.step += 1;
+            return Vec::new();
+        }
         for id in desired.difference(&self.scheduled) {
             self.schedule.schedule_repeating(
                 Box::new(Scheduled(id.clone())),
@@ -130,5 +148,14 @@ mod tests {
         assert_eq!(engine.step(&["a".into(), "b".into()]), vec!["a", "b"]);
         let positions = vec![("a".into(), 2, 3), ("b".into(), 2, 3), ("c".into(), 4, 3)];
         assert_eq!(engine.co_located(&positions, "a"), vec!["b"]);
+        assert!(engine.co_located(&positions, "missing").is_empty());
+
+        // Empty active steps must not panic or fail
+        assert!(engine.step(&[]).is_empty());
+        assert!(engine.step(&[]).is_empty());
+
+        // Cache invalidates when positions change
+        let moved = vec![("a".into(), 4, 3), ("b".into(), 2, 3), ("c".into(), 4, 3)];
+        assert_eq!(engine.co_located(&moved, "a"), vec!["c"]);
     }
 }

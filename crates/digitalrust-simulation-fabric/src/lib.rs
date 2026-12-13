@@ -5,6 +5,21 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn validate_run_id(run_id: &str) -> Result<(), String> {
+    if run_id.is_empty()
+        || run_id.len() > 100
+        || !run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(
+            "exercise run id must be 1–100 ASCII letters, digits, dots, underscores or hyphens"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub struct Fabric {
     broker: Broker,
     scope: String,
@@ -13,17 +28,7 @@ pub struct Fabric {
 }
 impl Fabric {
     pub fn open(path: impl AsRef<Path>, run_id: String, console: bool) -> Result<Self, String> {
-        if run_id.is_empty()
-            || run_id.len() > 100
-            || !run_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            return Err(
-                "exercise run id must be 1–100 ASCII letters, digits, dots, underscores or hyphens"
-                    .into(),
-            );
-        }
+        validate_run_id(&run_id)?;
         Ok(Self {
             broker: Broker::open(path, Config::default()).map_err(|e| e.to_string())?,
             scope: format!("synthetic-exercise:{run_id}"),
@@ -102,6 +107,12 @@ pub struct Observer {
 impl Observer {
     pub fn open(path: impl AsRef<Path>, run_id: &str, consumer: &str) -> Result<Self, String> {
         use r3akt_event_broker::{ConsumerId, SubscriptionStart};
+        validate_run_id(run_id)?;
+        if consumer.is_empty() || consumer.len() > 100 || consumer.trim() != consumer {
+            return Err(
+                "observer consumer id must be 1–100 non-whitespace-padded characters".into(),
+            );
+        }
         let mut broker = Broker::open(path, Config::default()).map_err(|e| e.to_string())?;
         let scope = format!("synthetic-exercise:{run_id}");
         let route = Route {
@@ -311,5 +322,17 @@ mod tests {
         );
         observer.ack(redelivered).unwrap();
         assert!(observer.fetch_unacked().unwrap().is_empty());
+    }
+
+    #[test]
+    fn validates_run_id_and_consumer_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broker.sqlite");
+        assert!(Fabric::open(&path, "".into(), false).is_err());
+        assert!(Fabric::open(&path, "bad:id".into(), false).is_err());
+        assert!(Observer::open(&path, "", "obs").is_err());
+        assert!(Observer::open(&path, "bad:id", "obs").is_err());
+        assert!(Observer::open(&path, "good-run", "").is_err());
+        assert!(Observer::open(&path, "good-run", " padded ").is_err());
     }
 }
