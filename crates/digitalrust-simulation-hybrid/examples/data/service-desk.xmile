@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xmile version="1.0" xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0">
+  <header><name>Service desk</name><vendor>DigitalRust</vendor><product version="1.0">Service management</product></header>
+  <sim_specs><start>0</start><stop>30</stop><dt>1</dt></sim_specs>
+  <model name="main">
+    <variables>
+      <stock name="pending">
+        <eqn>0</eqn>
+        <inflow>arrivals</inflow>
+        <outflow>resolved</outflow>
+        <non_negative/>
+      </stock>
+      <flow name="arrivals"><eqn>incoming_requests</eqn></flow>
+      <flow name="resolved"><eqn>MIN(pending, completed_requests)</eqn></flow>
+      <aux name="incoming_requests"><eqn>0</eqn></aux>
+      <aux name="completed_requests"><eqn>0</eqn></aux>
+      <aux name="external_outage"><eqn>0</eqn></aux>
+      <aux name="service_capacity"><eqn>3 * (1 - external_outage)</eqn></aux>
+    </variables>
+  </model>
+</xmile>

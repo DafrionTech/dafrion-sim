@@ -159,9 +159,10 @@ where
     tap: EventTapPublisher<P>,
     simulation_id: String,
     tick_ms: u64,
-    pending_interventions: VecDeque<HumanIntervention>,
+    pending_interventions: VecDeque<(HumanIntervention, Option<String>)>,
     delay_buffer: VecDeque<BTreeMap<String, f64>>,
     current_info_delay: u64,
+    observations_available: bool,
     non_negative_stocks: Vec<String>,
     ledger: Arc<Mutex<StockReservationLedger>>,
     active_disruptions: BTreeMap<String, bool>,
@@ -269,7 +270,7 @@ where
         let mut scheduled = config.scheduled_interventions.clone();
         scheduled.sort_by_key(|i| i.tick);
         for item in scheduled {
-            pending_interventions.push_back(item);
+            pending_interventions.push_back((item, None));
         }
 
         let current_info_delay = config.information_delay_ticks;
@@ -287,6 +288,7 @@ where
             pending_interventions,
             delay_buffer: VecDeque::new(),
             current_info_delay,
+            observations_available: true,
             non_negative_stocks,
             ledger: Arc::new(Mutex::new(StockReservationLedger::default())),
             active_disruptions: BTreeMap::new(),
@@ -303,7 +305,62 @@ where
 
     /// Enqueue a live human exercise-director intervention to be validated and applied.
     pub fn enqueue_intervention(&mut self, intervention: HumanIntervention) {
-        self.pending_interventions.push_back(intervention);
+        self.pending_interventions.push_back((intervention, None));
+    }
+
+    /// Record an operator attempt that the host declined without applying its command.
+    pub fn enqueue_declined_intervention(
+        &mut self,
+        intervention: HumanIntervention,
+        reason: String,
+    ) {
+        self.pending_interventions
+            .push_back((intervention, Some(reason)));
+    }
+
+    /// Hide the observed values while retaining authoritative values for domain rules.
+    pub fn set_observation_availability(&mut self, available: bool) {
+        self.observations_available = available;
+        if !available {
+            self.delay_buffer.clear();
+        }
+    }
+
+    /// Operator steps advance while the ABM is paused, unlike the simulated world clock.
+    pub fn next_director_tick(&self) -> u64 {
+        self.director_tick.saturating_add(1)
+    }
+
+    /// Replace the planned schedule with a verified run's ordered record.
+    pub fn load_intervention_replay(
+        &mut self,
+        records: &[RecordedIntervention],
+    ) -> Result<(), String> {
+        if self.lifecycle() != Lifecycle::Ready {
+            return Err("intervention replay needs an unstarted coordinator".into());
+        }
+        self.pending_interventions.clear();
+        for record in records {
+            let intervention = HumanIntervention {
+                id: record.id.clone(),
+                tick: record.tick,
+                actor: record.actor.clone(),
+                command: record.command.clone(),
+                note: record.note.clone(),
+            };
+            if record.accepted {
+                self.enqueue_intervention(intervention);
+            } else {
+                self.enqueue_declined_intervention(
+                    intervention,
+                    record
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "rejected in source run".into()),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Start the coupled simulation and record the initial `t = 0` snapshot.
@@ -364,7 +421,9 @@ where
 
         // 1. Read current SD state and update delayed observation buffer.
         let full_sd_state = self.sd.snapshot(&[])?;
-        self.delay_buffer.push_back(full_sd_state.clone());
+        if self.observations_available {
+            self.delay_buffer.push_back(full_sd_state.clone());
+        }
         let max_buf = usize::try_from(self.current_info_delay)
             .unwrap_or(usize::MAX)
             .saturating_add(1);
@@ -393,7 +452,9 @@ where
                 if let Some(&v) = full_sd_state.get(&b.source) {
                     exposed_sd.insert(b.target.clone(), v);
                 }
-                if let Some(&v) = delayed_sd_state.get(&b.source) {
+                if self.observations_available
+                    && let Some(&v) = delayed_sd_state.get(&b.source)
+                {
                     exposed_delayed.insert(b.target.clone(), v);
                 }
             }
@@ -564,12 +625,12 @@ where
     fn process_interventions(&mut self, tick: u64, sim_time_ms: u64) -> Result<usize, String> {
         let mut count = 0usize;
         let mut deferred = VecDeque::new();
-        while let Some(item) = self.pending_interventions.pop_front() {
+        while let Some((item, refusal)) = self.pending_interventions.pop_front() {
             if item.tick > tick {
-                deferred.push_back(item);
+                deferred.push_back((item, refusal));
                 continue;
             }
-            let outcome = self.apply_single_intervention(&item);
+            let outcome = refusal.map_or_else(|| self.apply_single_intervention(&item), Err);
             let (accepted, reason) = match outcome {
                 Ok(()) => {
                     count += 1;
@@ -647,11 +708,12 @@ where
     }
 
     fn has_pending_unpause_or_stop(&self) -> bool {
-        self.pending_interventions.iter().any(|i| {
-            matches!(
-                i.command,
-                InterventionCommand::Resume | InterventionCommand::Stop
-            )
+        self.pending_interventions.iter().any(|(i, refusal)| {
+            refusal.is_none()
+                && matches!(
+                    i.command,
+                    InterventionCommand::Resume | InterventionCommand::Stop
+                )
         })
     }
 
