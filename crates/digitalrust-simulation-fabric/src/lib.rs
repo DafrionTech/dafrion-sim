@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn validate_run_id(run_id: &str) -> Result<(), String> {
+/// Validate an exercise run id (the broker scope suffix) before opening a journal.
+pub fn validate_run_id(run_id: &str) -> Result<(), String> {
     if run_id.is_empty()
         || run_id.len() > 100
         || !run_id
