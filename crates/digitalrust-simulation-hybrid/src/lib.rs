@@ -4,11 +4,14 @@
 //! This crate has zero dependencies on GroundSim or any military domain and is designed for direct
 //! reuse by Dafrion enterprise simulations.
 
+pub mod analysis;
 pub mod bindings;
 pub mod coordinator;
 pub mod experiment;
 pub mod metrics;
+pub mod runs;
 pub mod sd;
+pub mod templates;
 
 pub use bindings::{AggregationMethod, BindingCategory, BindingDirection, BindingSet, BindingSpec};
 pub use coordinator::{
@@ -432,6 +435,106 @@ mod tests {
             "scarcity + disruption should trigger shortage"
         );
         assert!(csv1.contains("sd.ammo") && csv1.contains("abm.abm_inventory_ammo"));
+    }
+
+    fn resource_accounting_fixture(
+        synchronization_ticks: u64,
+        duration_ticks: u64,
+        scenario: Scenario,
+        scheduled_interventions: Vec<HumanIntervention>,
+    ) -> ExperimentReport {
+        let config = ExperimentConfig {
+            id: "resource-accounting".into(),
+            name: "Resource accounting".into(),
+            description: String::new(),
+            seed: 42,
+            duration_ticks,
+            tick_ms: 250,
+            sync_interval_ticks: synchronization_ticks,
+            initial_inputs: BTreeMap::from([("external_replenishment_rate".into(), 0.0)]),
+            disruptions: Vec::new(),
+            information_delay_ticks: 0,
+            scheduled_interventions,
+            monitored_variables: vec!["ammo".into(), "pending_supply_requests".into()],
+            shortage_thresholds: BTreeMap::new(),
+        };
+        let mut coordinator = HybridCoordinator::new(
+            &mvp_metamodel(),
+            scenario,
+            SimpleEngine,
+            WorkerBehaviour,
+            WorkerRules::default(),
+            SinkPublisher(Vec::new()),
+            SimlinAdapter::from_xmile(MVP_XMILE).unwrap(),
+            mvp_bindings(),
+            config,
+            WorkerBridge,
+            vec!["ammo".into(), "pending_supply_requests".into()],
+        )
+        .unwrap();
+        coordinator.run_accelerated().unwrap();
+        coordinator.recorder.report(
+            &coordinator.config.id,
+            coordinator.config.seed,
+            &coordinator.config.shortage_thresholds,
+        )
+    }
+
+    #[test]
+    fn single_tick_synchronization_balances_transfers_and_closes_the_feedback_loop() {
+        let report = resource_accounting_fixture(
+            1,
+            10,
+            mvp_scenario(),
+            vec![HumanIntervention {
+                id: "restore-replenishment".into(),
+                tick: 6,
+                actor: "operator".into(),
+                command: InterventionCommand::SetInput {
+                    variable: "external_replenishment_rate".into(),
+                    value: 8.0,
+                },
+                note: None,
+            }],
+        );
+
+        for row in &report.series {
+            let replenished = row.tick.saturating_sub(5) as f64 * 8.0;
+            assert_eq!(row.simulation_time_ms, row.tick * 250);
+            assert_eq!(row.sd_time, row.tick as f64);
+            assert_eq!(
+                row.sd_values["ammo"] + row.abm_metrics["abm_inventory_ammo"],
+                20.0 + replenished,
+                "SD stock plus participant holdings must balance at tick {}",
+                row.tick
+            );
+        }
+
+        assert_eq!(report.series[3].sd_values["ammo"], 2.0);
+        assert_eq!(report.series[4].sd_values["pending_supply_requests"], 2.0);
+        assert_eq!(report.series[6].sd_values["ammo"], 10.0);
+        assert_eq!(report.series[7].abm_metrics["abm_inventory_ammo"], 24.0);
+        assert_eq!(report.summary.conservation_violations, 0);
+    }
+
+    #[test]
+    #[ignore = "known ADR-029 gap: boundary advancement overwrites committed pulses"]
+    fn multi_tick_synchronization_must_integrate_every_committed_transfer_once() {
+        let mut scenario = mvp_scenario();
+        scenario.entities.truncate(1);
+        let report = resource_accounting_fixture(2, 4, scenario, Vec::new());
+        for row in report.series.iter().filter(|row| row.tick % 2 == 0) {
+            assert_eq!(row.simulation_time_ms, row.tick * 250);
+            assert_eq!(row.sd_time, row.tick as f64);
+            assert_eq!(
+                row.sd_values["ammo"] + row.abm_metrics["abm_inventory_ammo"],
+                20.0,
+                "SD stock {} + ABM inventory {} at synchronization tick {}",
+                row.sd_values["ammo"],
+                row.abm_metrics["abm_inventory_ammo"],
+                row.tick
+            );
+        }
     }
 
     #[test]
