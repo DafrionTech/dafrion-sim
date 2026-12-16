@@ -196,8 +196,6 @@ fn concurrent_simulations_stay_isolated_by_exercise_scope() {
 }
 
 #[test]
-#[ignore = "gap: Observer::open re-subscribes an existing consumer and the broker refuses it \
-            (BROKER_CONSUMER_EXISTS), so a disconnected observer cannot resume its checkpoint"]
 fn reconnecting_observer_resumes_after_its_acknowledged_events() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exercise.sqlite");
