@@ -1,0 +1,13 @@
+[package]
+name = "digitalrust-simulation-c2sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+digitalrust-simulation = { path = "../digitalrust-simulation" }
+serde_json = "1"
+
+[lints]
+workspace = true
