@@ -13,9 +13,9 @@ DigitalRust does **not** claim SISO-STD-019-2020 / SISO-STD-020-2020 compliance.
 
 ## 2. Three-Layer Architecture
 
-1. **Layer 1 — Generic Simulation Concepts** ([c2sim-core-layer.json](c2sim-core-layer.json)):
+1. **Layer 1 — Generic Simulation Concepts** ([c2sim-core-layer.json](../../crates/digitalrust-simulation-c2sim/data/c2sim-core-layer.json)):
    `Entity`, `ActorEntity`, `CollectiveEntity`, `Organization`, `Resource`. Zero military terminology; reusable by DAF enterprise simulations.
-2. **Layer 2 — SMX Domain Profile** ([c2sim-smx-profile.json](c2sim-smx-profile.json)):
+2. **Layer 2 — SMX Domain Profile** ([c2sim-smx-profile.json](../../crates/digitalrust-simulation-c2sim/data/c2sim-smx-profile.json)):
    `ForceSide`, `MilitaryOrganization`, `MilitaryUnit`, `HostilityStatusCode`, `EchelonCode`, `UnitOperationalStatusCode`.
 3. **Layer 3 — GroundSim Game Extension** ([ground-metamodel.json](../../examples/groundsim/data/ground-metamodel.json)):
    `GroundUnit <: MilitaryUnit`, `Group <: CollectiveEntity`, `GameZone`, `Environment`, `Position`, `GameResource`. Retains all fictional game mechanics (`shield`, `radar`, `weapon_range`, `effectiveness`, `damage`, `score`, `initiative`, `destroyed`).
