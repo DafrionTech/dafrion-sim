@@ -17,7 +17,7 @@ DigitalRust does **not** claim SISO-STD-019-2020 / SISO-STD-020-2020 compliance.
    `Entity`, `ActorEntity`, `CollectiveEntity`, `Organization`, `Resource`. Zero military terminology; reusable by DAF enterprise simulations.
 2. **Layer 2 — SMX Domain Profile** ([c2sim-smx-profile.json](../../crates/digitalrust-simulation-c2sim/data/c2sim-smx-profile.json)):
    `ForceSide`, `MilitaryOrganization`, `MilitaryUnit`, `HostilityStatusCode`, `EchelonCode`, `UnitOperationalStatusCode`.
-3. **Layer 3 — GroundSim Game Extension** ([ground-metamodel.json](../../examples/groundsim/data/ground-metamodel.json)):
+3. **Layer 3 — GroundSim Game Extension** ([ground-metamodel.json](https://github.com/FreeTAKTeam/r3akt-simmanager/blob/c99c87c9eb05d1ddf4faa1a00c67769f7936872f/crates/groundsim/data/ground-metamodel.json)):
    `GroundUnit <: MilitaryUnit`, `Group <: CollectiveEntity`, `GameZone`, `Environment`, `Position`, `GameResource`. Retains all fictional game mechanics (`shield`, `radar`, `weapon_range`, `effectiveness`, `damage`, `score`, `initiative`, `destroyed`).
 
 ```mermaid
@@ -47,7 +47,7 @@ classDiagram
 
 ## 3. Migration Guide (v1 Flat Metamodel → v2 Layered Profile)
 
-- **Backward compatibility:** Existing v1 flat metamodels (such as `examples/groundsim/data/daf-metamodel.json`) remain 100% valid; `properties` accept either `"string"` shorthand or detailed objects, and `relationships` accept either `["name"]` arrays or typed maps.
+- **Backward compatibility:** Existing v1 flat metamodels (such as GroundSim's `crates/groundsim/data/daf-metamodel.json` in [r3akt-simmanager](https://github.com/FreeTAKTeam/r3akt-simmanager)) remain 100% valid; `properties` accept either `"string"` shorthand or detailed objects, and `relationships` accept either `["name"]` arrays or typed maps.
 - **Migrating a GroundSim v1 scenario to v2:**
   1. Add `ForceSide` entities (`side-red`, `side-blue`) with `hostile_to` links.
   2. Add `echelon` (e.g., `"TEAM"`), `operational_status` (`"OPR"`), and `relationships.side` (`["side-red"]` / `["side-blue"]`) to each `GroundUnit`.
