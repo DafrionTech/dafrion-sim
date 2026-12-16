@@ -9,5 +9,8 @@ license.workspace = true
 digitalrust-simulation = { path = "../digitalrust-simulation" }
 krabmaga = { version = "=0.6.2", default-features = false }
 
+[dev-dependencies]
+serde_json = "1"
+
 [lints]
 workspace = true

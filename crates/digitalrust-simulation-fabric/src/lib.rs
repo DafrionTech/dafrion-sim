@@ -107,7 +107,8 @@ pub struct Observer {
 }
 impl Observer {
     pub fn open(path: impl AsRef<Path>, run_id: &str, consumer: &str) -> Result<Self, String> {
-        use r3akt_event_broker::{ConsumerId, SubscriptionStart};
+        use r3akt_event_broker::storage::BrokerError;
+        use r3akt_event_broker::{ConsumerId, ResumeRequest, SubscriptionStart};
         validate_run_id(run_id)?;
         if consumer.is_empty() || consumer.len() > 100 || consumer.trim() != consumer {
             return Err(
@@ -120,26 +121,53 @@ impl Observer {
             topic: "synthetic.simulation".into(),
             subject: None,
         };
-        broker
-            .subscribe(
-                Context {
-                    owner: "synthetic-simulation",
-                    scope: &scope,
-                },
-                &route,
-                ConsumerId(consumer.into()),
-                SubscriptionStart::EarliestAvailable,
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
+        let context = Context {
+            owner: "synthetic-simulation",
+            scope: &scope,
+        };
+        let subscribed = broker.subscribe(
+            context,
+            &route,
+            ConsumerId(consumer.into()),
+            SubscriptionStart::EarliestAvailable,
+        );
+        let mut observer = Self {
             broker,
-            scope,
+            scope: scope.clone(),
             consumer: consumer.into(),
-        })
+        };
+        match subscribed {
+            Ok(_) => {}
+            // The broker exposes existence only through this typed error code; it never resets a consumer.
+            Err(e)
+                if std::error::Error::source(&e)
+                    .and_then(|e| e.downcast_ref::<BrokerError>())
+                    .is_some_and(|e| e.code == "BROKER_CONSUMER_EXISTS") =>
+            {
+                // No local custody store and no public checkpoint query: a fetch reports the broker's
+                // acknowledged position (`start`) and journal id without advancing it, and any
+                // outstanding unacked batch is replayed again by the next fetch.
+                let probe = observer.batch()?;
+                observer
+                    .broker
+                    .resume(
+                        context,
+                        &route,
+                        ResumeRequest {
+                            consumer_id: ConsumerId(consumer.into()),
+                            identity: String::new(),
+                            journal_id: Some(probe.journal_id),
+                            stored: probe.start,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        Ok(observer)
     }
-    /// Fetch a batch without acknowledging it; call [`Self::ack`] after processing succeeds.
-    pub fn fetch_unacked(&mut self) -> Result<FetchedBatch, String> {
-        use r3akt_event_broker::{AckStoredRequest, ConsumerId, FetchRequest, MAX_BATCH_BYTES};
+    fn batch(&mut self) -> Result<r3akt_event_broker::BrokerBatch, String> {
+        use r3akt_event_broker::{ConsumerId, FetchRequest, MAX_BATCH_BYTES};
         let route = Route {
             topic: "synthetic.simulation".into(),
             subject: None,
@@ -148,8 +176,7 @@ impl Observer {
             owner: "synthetic-simulation",
             scope: &self.scope,
         };
-        let batch = self
-            .broker
+        self.broker
             .fetch(
                 context,
                 &route,
@@ -160,7 +187,12 @@ impl Observer {
                     max_bytes: MAX_BATCH_BYTES,
                 },
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+    /// Fetch a batch without acknowledging it; call [`Self::ack`] after processing succeeds.
+    pub fn fetch_unacked(&mut self) -> Result<FetchedBatch, String> {
+        use r3akt_event_broker::AckStoredRequest;
+        let batch = self.batch()?;
         let events: Vec<Event> = batch
             .events
             .iter()
@@ -323,6 +355,26 @@ mod tests {
         );
         observer.ack(redelivered).unwrap();
         assert!(observer.fetch_unacked().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reopened_observer_redelivers_unacked_batch_then_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broker.sqlite");
+        let mut fabric = Fabric::open(&path, "exercise".into(), false).unwrap();
+        let mut observer = Observer::open(&path, "exercise", "durable").unwrap();
+        fabric.publish(&synthetic(1, "sim")).unwrap();
+        assert_eq!(observer.fetch().unwrap(), vec![synthetic(1, "sim")]);
+        fabric.publish(&synthetic(2, "sim")).unwrap();
+        assert_eq!(
+            observer.fetch_unacked().unwrap().events,
+            vec![synthetic(2, "sim")]
+        );
+        drop(observer);
+        fabric.publish(&synthetic(3, "sim")).unwrap();
+        let mut observer = Observer::open(&path, "exercise", "durable").unwrap();
+        assert_eq!(observer.fetch().unwrap(), vec![synthetic(2, "sim")]);
+        assert_eq!(observer.fetch().unwrap(), vec![synthetic(3, "sim")]);
     }
 
     #[test]
