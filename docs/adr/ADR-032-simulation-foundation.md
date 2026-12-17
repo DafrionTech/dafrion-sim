@@ -1,0 +1,63 @@
+# ADR-032: Move the simulation libraries to a DafrionTech simulation foundation and share one SD engine with Dafrion
+
+- Date: 2026-12-17
+- Last reviewed revision: ae94203
+- Owner/approver: DigitalRust owner; approved 2026-12-17
+- Decision status: Adopted
+- Implementation status: Not started
+- Related decisions: ADR-025, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031
+
+## Context
+
+After ADR-031, `FreeTAKTeam/r3akt-simmanager` holds the battle-management implementation: GroundSim, its director, agents and training, RCH map sharing and the SimManager Rune app. It pins five DigitalRust crates: `digitalrust-simulation`, `-krabmaga`, `-fabric`, `-hybrid` and `-c2sim`. No other DigitalRust crate uses them.
+
+The owner wants a reusable simulator, separate from the battle, that runs other metamodels and equations. The first case is the construction-enterprise System Dynamics models of [Dafrion #367](https://github.com/DafrionTech/Dafrion/issues/367). Dafrion runs SD in its own crate, `dafrion-dynamics` (proprietary). That crate has a second Simlin wrapper (`src/engine.rs`: load once, run to the end many times with constant overrides, plus a run ledger), at the same Simlin revision (`40ae5e95f3b9a421405d26eb3cce257b33c19b4f`) as `digitalrust-simulation-hybrid/src/sd.rs` (step by step, for SD and ABM coupling). The owner wants SD and agent simulation consolidated.
+
+## Decision
+
+1. Create a DafrionTech repository, `DafrionTech/dafrion-sim` (name chosen by the owner on 2026-12-17), licensed EPL-2.0. Move the five simulation crates there with their history (`git filter-repo`), tests and examples, without code changes. Crate names stay as they are; a rename is a later decision.
+2. ADR-027 (library parts), ADR-028, ADR-029 and the library parts of ADR-030 move with the code. Until cut-over they stay here with their current status.
+3. `r3akt-simmanager` pins `dafrion-sim` for the simulation crates and keeps the DigitalRust pin only for `dionysus-theme`, `dionysus-visualization` and `dionysus-ui-rune`. The Rune lockstep of ADR-031 does not change.
+4. In `dafrion-sim`, one SD engine: `sd.rs` moves to a new crate, `digitalrust-simulation-sd`, whose only dependencies are Simlin and serde. `-hybrid` re-exports it unchanged. The crate gains a batch API: compile once; run to the end with overrides; read series; a run and step ledger; `Send + Sync`. The batch API is newly written under EPL-2.0, and no proprietary code is copied into it.
+5. Dafrion's `dafrion-dynamics` runs Simlin through `digitalrust-simulation-sd`. Its DAF-specific parts (compile, port, binding, checks, benchmark, service) stay proprietary in Dafrion. That change is recorded by a Dafrion ADR.
+
+## Plan
+
+1. The owner approves this ADR, the repository name and the licence. Dafrion records its ADR.
+2. Create the repository and import the history. Gate: fmt, Clippy `-D warnings`, the same test count as here, `service_management` runs, and CI (authorization needed).
+3. Re-point `r3akt-simmanager`. Gate: fmt, Clippy and 131 tests `--all-features`; `simmanager` builds.
+4. Remove the crates here, leave a pointer in `docs/simulation/README.md`, and update ADR-025 and ADR-027 to ADR-031. Gate: CI green.
+5. Add `digitalrust-simulation-sd` with the batch API and its own tests (constant rate, Euler decay, stepwise run equal to batch run). Gate: the hybrid tests and r3akt's tests after the pin bump.
+6. Dafrion switches `engine.rs` to the shared crate. Gate:
+   - all `dafrion-dynamics` tests, including the byte-identical equivalence tests and `beer_game`
+   - an unchanged `ExecutionV1` ledger
+   - an unchanged record digest for the TELUS case
+   - no slowdown of a 200-member run
+
+## Consequences and risks
+
+- DigitalRust no longer contains simulation. Its CI loses the `service_management` run and the libraries' tests, which move with the crates.
+- `r3akt-simmanager` will pin two repositories.
+- New repository CI uses hosted minutes and needs authorization.
+- Calls into Simlin must mirror `dafrion-dynamics`' entry points exactly (compile options, LTM overlay). Otherwise the equivalence tests fail.
+
+## Alternatives
+
+- **Keep the libraries in DigitalRust:** lower risk. DigitalRust is already a DafrionTech EPL-2.0 repository, and Dafrion already pins it (`digitalrust-view`, ADR-023), so steps 2 to 4 would not be needed. The owner chose the separate repository on 2026-12-17.
+- **Unify the run, sweep and receipt frameworks now** (ADR-030 `runs` with Dafrion's `RunOptionsV1` and `ExecutionV1`): deferred. Both are wire contracts, and Dafrion's are byte-tested.
+- **Move all of `dafrion-dynamics` into the foundation:** rejected. It would open-source DAF-specific compilation and checks.
+- **Move C2SIM to r3akt-simmanager:** deferred. It moves unchanged with the other crates.
+
+## Evidence
+
+None yet.
+
+## Open owner decisions
+
+EPL-2.0 for the repository approved 2026-12-17. Open: CI authorization; copyright notices (as in ADR-031); later crate rename and C2SIM placement.
+
+## Change history
+
+- 2026-12-17: Proposed. No code, dependency, interface or wire change.
+- 2026-12-17: Owner chose the repository name `DafrionTech/dafrion-sim`. Decision status stays Proposed.
+- 2026-12-17: Owner approved ADR-032, the name `DafrionTech/dafrion-sim`, EPL-2.0 and a public repository. Decision status Adopted; implementation status Not started.
