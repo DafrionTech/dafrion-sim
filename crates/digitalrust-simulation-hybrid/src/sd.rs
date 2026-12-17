@@ -1,11 +1,10 @@
 //! Replaceable System Dynamics engine boundary and Simlin XMILE adapter (ADR-029).
 use simlin_engine::common::Ident;
 use simlin_engine::db::{LtmOverlay, SimlinDb};
-use simlin_engine::queue_compile::compile_sim;
-use simlin_engine::{CompiledSimulation, Vm};
+use simlin_engine::queue_compile::{SimBuild, compile_sim};
+use simlin_engine::{Result as SimlinResult, Vm};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
-use std::sync::Arc;
 
 /// Replaceable system dynamics engine contract. No Simlin types cross this trait boundary.
 pub trait SystemDynamicsEngine {
@@ -53,7 +52,8 @@ pub trait SystemDynamicsEngine {
 
 /// Simlin XMILE adapter using incremental `Vm` stepping (`run_initials`, `set_value`, `run_until`).
 pub struct SimlinAdapter {
-    compiled: Arc<CompiledSimulation>,
+    /// The whole build: the compiled simulation and the conveyor and queue plans every VM needs.
+    build: SimBuild,
     vm: Vm,
     offsets: BTreeMap<String, usize>,
     overridable: BTreeSet<String>,
@@ -78,9 +78,7 @@ impl SimlinAdapter {
         let source = db.sync(&datamodel);
         let build = compile_sim(&mut db, source, &datamodel, "main", LtmOverlay::Off)
             .map_err(|e| format!("failed to compile XMILE model: {e}"))?;
-        let compiled = build.compiled;
-        let mut vm = Vm::new(compiled.clone())
-            .map_err(|e| format!("failed to initialize Simlin VM: {e}"))?;
+        let mut vm = new_vm(&build).map_err(|e| format!("failed to initialize Simlin VM: {e}"))?;
         let start_time = datamodel.sim_specs.start;
         let stop_time = datamodel.sim_specs.stop;
         let dt = match datamodel.sim_specs.dt {
@@ -95,8 +93,10 @@ impl SimlinAdapter {
 
         let mut offsets = BTreeMap::new();
         let mut overridable = BTreeSet::new();
-        let mut probe = Vm::new(compiled.clone())
-            .map_err(|e| format!("failed to initialize Simlin probe VM: {e}"))?;
+        // The probe carries the plans too: with them the VM refuses an override of a slot the
+        // conveyor or queue pass writes, so such a slot is not reported as an overridable input.
+        let mut probe =
+            new_vm(&build).map_err(|e| format!("failed to initialize Simlin probe VM: {e}"))?;
         for name in vm.names_as_strs() {
             if !name.starts_with('$')
                 && let Some(off) = vm.get_offset(&Ident::new(&name))
@@ -109,7 +109,7 @@ impl SimlinAdapter {
         }
 
         Ok(Self {
-            compiled,
+            build,
             vm,
             offsets,
             overridable,
@@ -124,6 +124,16 @@ impl SimlinAdapter {
     pub fn is_overridable(&self, name: &str) -> bool {
         self.overridable.contains(name)
     }
+}
+
+/// A fresh VM with the build's conveyor and queue plans attached, as simlin's own `build_vm`
+/// does. `Vm::new` alone leaves them out: a conveyor then loads but never discharges, and the
+/// override gate admits the slots the conveyor pass writes.
+fn new_vm(build: &SimBuild) -> SimlinResult<Vm> {
+    let mut vm = Vm::new(build.compiled.clone())?;
+    vm.set_conveyor_plans(build.conveyor_plans.clone());
+    vm.set_queue_plans(build.queue_plans.clone());
+    Ok(vm)
 }
 
 impl SystemDynamicsEngine for SimlinAdapter {
@@ -173,7 +183,7 @@ impl SystemDynamicsEngine for SimlinAdapter {
     }
 
     fn apply_initial_inputs(&mut self, inputs: &BTreeMap<String, f64>) -> Result<(), String> {
-        self.vm = Vm::new(self.compiled.clone())
+        self.vm = new_vm(&self.build)
             .map_err(|e| format!("failed to initialize Simlin VM for initial inputs: {e}"))?;
         for (name, &value) in inputs {
             self.write_input(name, value)?;
@@ -220,12 +230,125 @@ impl SystemDynamicsEngine for SimlinAdapter {
     }
 
     fn reset(&mut self) -> Result<(), String> {
-        self.vm = Vm::new(self.compiled.clone())
-            .map_err(|e| format!("failed to reset Simlin VM: {e}"))?;
+        self.vm = new_vm(&self.build).map_err(|e| format!("failed to reset Simlin VM: {e}"))?;
         self.vm
             .run_initials()
             .map_err(|e| format!("failed to re-run Simlin initials: {e}"))?;
         self.current_time = self.start_time;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One conveyor (`belt`, transit `life` = 3) fed by a single purchase at `t = 1`; `opening` is
+    /// the belt's scalar initial content, spread evenly over the transit time.
+    const CONVEYOR_XMILE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<xmile version="1.0" xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0">
+  <header>
+    <name>conveyor_probe</name>
+    <vendor>DigitalRust</vendor>
+    <product version="0.1">digitalrust-simulation-hybrid</product>
+    <options><uses_conveyor/></options>
+  </header>
+  <sim_specs method="Euler"><start>0</start><stop>10</stop><dt>1</dt></sim_specs>
+  <model name="main">
+    <variables>
+      <aux name="purchase"><eqn>10</eqn></aux>
+      <aux name="life"><eqn>3</eqn></aux>
+      <aux name="opening"><eqn>0</eqn></aux>
+      <stock name="belt">
+        <eqn>opening</eqn>
+        <inflow>buy</inflow>
+        <outflow>leave</outflow>
+        <conveyor><len>life</len></conveyor>
+      </stock>
+      <flow name="buy"><eqn>IF TIME &gt;= 1 AND TIME &lt; 1 + DT THEN purchase / DT ELSE 0</eqn></flow>
+      <flow name="leave"><eqn>0</eqn></flow>
+    </variables>
+  </model>
+</xmile>"#;
+
+    /// `(time, belt, leave)` at every step from the adapter's current time to the stop time.
+    fn trace(sd: &mut SimlinAdapter) -> Vec<(f64, f64, f64)> {
+        let mut rows = vec![(
+            sd.current_time(),
+            sd.read("belt").unwrap(),
+            sd.read("leave").unwrap(),
+        )];
+        while sd.current_time() < sd.stop_time() {
+            sd.advance_to(sd.current_time() + sd.dt()).unwrap();
+            rows.push((
+                sd.current_time(),
+                sd.read("belt").unwrap(),
+                sd.read("leave").unwrap(),
+            ));
+        }
+        rows
+    }
+
+    /// The belt's content at each whole time and the largest outflow seen over the run.
+    fn belt_and_peak(sd: &mut SimlinAdapter) -> (Vec<f64>, f64) {
+        let rows = trace(sd);
+        let peak = rows.iter().map(|r| r.2).fold(0.0, f64::max);
+        (rows.iter().map(|r| r.1).collect(), peak)
+    }
+
+    /// One purchase of 10 at `t = 1` rides the belt for 3 steps and then leaves in full.
+    const BASE_BELT: [f64; 11] = [0.0, 0.0, 10.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+    #[test]
+    fn conveyor_discharges() {
+        let mut sd = SimlinAdapter::from_xmile(CONVEYOR_XMILE).unwrap();
+        let (belt, peak) = belt_and_peak(&mut sd);
+        assert_eq!(belt, BASE_BELT);
+        assert_eq!(peak, 10.0);
+    }
+
+    #[test]
+    fn conveyor_discharges_after_reset() {
+        let mut sd = SimlinAdapter::from_xmile(CONVEYOR_XMILE).unwrap();
+        sd.advance_to(3.0).unwrap();
+        sd.reset().unwrap();
+        assert_eq!(sd.current_time(), 0.0);
+        let (belt, peak) = belt_and_peak(&mut sd);
+        assert_eq!(belt, BASE_BELT);
+        assert_eq!(peak, 10.0);
+    }
+
+    #[test]
+    fn conveyor_discharges_after_initial_inputs() {
+        let mut sd = SimlinAdapter::from_xmile(CONVEYOR_XMILE).unwrap();
+        sd.advance_to(3.0).unwrap();
+        // Opening content 6 leaves evenly over the transit time (2 a step); the purchase, now 20,
+        // enters at t = 1 and leaves three steps later.
+        let inputs = BTreeMap::from([("opening".to_owned(), 6.0), ("purchase".to_owned(), 20.0)]);
+        sd.apply_initial_inputs(&inputs).unwrap();
+        let (belt, peak) = belt_and_peak(&mut sd);
+        assert_eq!(
+            belt,
+            [6.0, 4.0, 22.0, 20.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(peak, 20.0);
+        // A later reset drops the overrides and the conveyor still runs.
+        sd.reset().unwrap();
+        assert_eq!(belt_and_peak(&mut sd).0, BASE_BELT);
+    }
+
+    #[test]
+    fn probe_does_not_admit_conveyor_slots() {
+        let mut sd = SimlinAdapter::from_xmile(CONVEYOR_XMILE).unwrap();
+        // The conveyor pass writes the outflow and the stock; neither is an input.
+        assert!(!sd.is_overridable("leave"));
+        assert!(!sd.is_overridable("belt"));
+        assert!(!sd.is_overridable("buy"));
+        // Constants stay inputs, including the transit time.
+        for name in ["purchase", "life", "opening"] {
+            assert!(sd.is_overridable(name), "{name}");
+        }
+        assert!(sd.write_input("leave", 1.0).is_err());
+        assert!(sd.write_input("belt", 1.0).is_err());
     }
 }
