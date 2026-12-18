@@ -35,3 +35,4 @@ The GroundSim director is the local storage and runtime host. Rune uses the shar
 
 - 2026-12-14: Owner approved the architecture.
 - 2026-12-16: ADR-031 phase 4: the GroundSim reference implementation, Rune experiment views, templates and plan moved to r3akt-simmanager, which now owns this decision. The library modules of `digitalrust-simulation-hybrid` stay here. Decision status unchanged; the policy has no status for a decision maintained in another repository (open owner question).
+- 2026-12-18: ADR-032 step 4: the library crates of this decision and their documentation were removed from this repository and are maintained in [DafrionTech/dafrion-sim](https://github.com/DafrionTech/dafrion-sim), whose copy of this ADR is authoritative for them from now on. Decision and implementation status unchanged.

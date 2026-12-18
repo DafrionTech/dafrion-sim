@@ -1,10 +1,10 @@
 # ADR-032: Move the simulation libraries to a DafrionTech simulation foundation and share one SD engine with Dafrion
 
 - Date: 2026-12-17
-- Last reviewed revision: ae94203
+- Last reviewed revision: 06826d0
 - Owner/approver: DigitalRust owner; approved 2026-12-17
 - Decision status: Adopted
-- Implementation status: Not started
+- Implementation status: Partial (steps 1 to 4 done, step 2 without CI; steps 5 and 6 not started)
 - Related decisions: ADR-025, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031
 
 ## Context
@@ -34,6 +34,14 @@ The owner wants a reusable simulator, separate from the battle, that runs other 
    - an unchanged record digest for the TELUS case
    - no slowdown of a 200-member run
 
+Status on 2026-12-17:
+
+- Step 1: done. The owner approved this ADR, the name `DafrionTech/dafrion-sim`, EPL-2.0 and a public repository.
+- Step 2: done except CI. [DafrionTech/dafrion-sim](https://github.com/DafrionTech/dafrion-sim) is public at f49aabe. It holds the five crates with their history (36 commits, filtered from `main` at 06826d0 with `git filter-branch`), byte-identical to this repository's copies, and `Cargo.lock` pruned from this repository's with no version change. Locally, on toolchain 1.99.1: fmt, Clippy `-D warnings`, 41 tests (1 ignored, as here) and the `service_management` example pass. No CI workflow, pending the owner's authorization.
+- Step 3: done. [r3akt-simmanager PR #1] (merged as f55e8f2)(https://github.com/FreeTAKTeam/r3akt-simmanager/pull/1) pins dafrion-sim f49aabe for the five crates and keeps DigitalRust 876e860 for the Dionysus crates and Rune. `Cargo.lock` changes only those five sources. Locally: fmt, Clippy, 131 tests and the `simmanager` build pass. The app was not launched, and there is no CI there.
+- Step 4: done in this PR (2026-12-18), pending CI. The five crates are removed, and `Cargo.lock` only drops their 159 packages. The workspace CI job no longer installs Fontconfig or runs `service_management`. The `simulation` area is gone from the crate-map placement, and the map is regenerated. The `docs/simulation` files moved to dafrion-sim's `docs/simulation`, with a pointer left here. The specification, ADR-025 and ADR-027 to ADR-031 point to dafrion-sim, and dafrion-sim's copies of ADR-027 to ADR-030 are authoritative for the library parts.
+- Steps 5 and 6: not started.
+
 ## Consequences and risks
 
 - DigitalRust no longer contains simulation. Its CI loses the `service_management` run and the libraries' tests, which move with the crates.
@@ -50,7 +58,7 @@ The owner wants a reusable simulator, separate from the battle, that runs other 
 
 ## Evidence
 
-None yet.
+Step 2: local runs in dafrion-sim at f49aabe, as listed under Plan. There is no CI there yet.
 
 ## Open owner decisions
 
@@ -61,3 +69,6 @@ EPL-2.0 for the repository approved 2026-12-17. Open: CI authorization; copyrigh
 - 2026-12-17: Proposed. No code, dependency, interface or wire change.
 - 2026-12-17: Owner chose the repository name `DafrionTech/dafrion-sim`. Decision status stays Proposed.
 - 2026-12-17: Owner approved ADR-032, the name `DafrionTech/dafrion-sim`, EPL-2.0 and a public repository. Decision status Adopted; implementation status Not started.
+- 2026-12-17: Step 2 done except CI: dafrion-sim created and the crates imported unchanged. Implementation status Partial.
+- 2026-12-17: Step 3 implemented in r3akt-simmanager PR #1, not merged.
+- 2026-12-18: Step 3 done (r3akt-simmanager PR #1 merged). Step 4 done in this PR: crates and their docs removed here, pointer left. Implementation status Partial.

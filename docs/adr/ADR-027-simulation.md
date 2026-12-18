@@ -4,7 +4,7 @@
 - Last reviewed revision: 69ef99d
 - Owner/approver: DigitalRust owner; approved 2026-12-11
 - Decision status: Adopted
-- Implementation status: Partial (local proof of concept; see [report](../simulation/README.md))
+- Implementation status: Partial (local proof of concept; see [report](https://github.com/DafrionTech/dafrion-sim/blob/main/docs/simulation/README.md))
 - Location (2026-12-16, ADR-031): the library parts (`digitalrust-simulation`, `-krabmaga`, `-fabric`) and their tests stay here. GroundSim, the RCH marker sender and the SimManager map control, with the evidence recorded for them, are in [r3akt-simmanager](https://github.com/FreeTAKTeam/r3akt-simmanager), which owns and maintains the RCH map-sharing parts below (ADR-031 decision 4); a reference copy of this ADR is there. Paths `examples/groundsim/…`, `experiments/…`, `docs/simulation/groundsim-2.1/…` and `clients/dionysus-ui-rune/examples/{groundsim_hybrid.rs,experiment_manager,rch_map}` in this record are historical; that code is now under `crates/groundsim/`, `experiments/` and `apps/simmanager/` there.
 
 ## Context
@@ -58,4 +58,4 @@ Proposed, not adopted. Implemented locally in `examples/groundsim` and tested of
 Rune supervisor (ADR-014/020 viewer, proposed with this amendment): the SimManager Live Simulation "R3AKT map" control (`clients/dionysus-ui-rune/examples/rch_map/mod.rs`) supervises the optional sender as a child process, reads only its stdout JSON status, starts the director with `--broker`/`--broker-scope` after `ready`, and keeps arena, batch, sweeps, comparison, reproduction and replay offline. It adds no dependency and no Fabric SDK to Rune. Unit-tested with a fake sender script only; not run against a daemon, hub or map. The broker scope is generated per run by Rune rather than taken from the execution receipt, because the director creates the receipt ID after start; linking the two is open. See [operator notes](../simulation/README.md#simmanager-r3akt-map-control-rune-proposed-offline-tested-only).
 
 Unresolved for review: the terminal marker lifecycle (frozen stale markers are a placeholder), the lag policy (fake-transport measurements show multi-second lag at 60 ms ticks unless the transport receipt latency is low), whether RCH deduplicates a retried create or ignores an older position patch that arrives late, and the deployed RCH map's refresh behaviour.
-
+- 2026-12-18: ADR-032 step 4: the library crates of this decision and their documentation were removed from this repository and are maintained in [DafrionTech/dafrion-sim](https://github.com/DafrionTech/dafrion-sim), whose copy of this ADR is authoritative for them from now on. Decision and implementation status unchanged.

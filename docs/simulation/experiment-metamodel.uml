@@ -1,0 +1,45 @@
+dionysus-class-model	1
+class	template	ExperimentTemplate	concrete
+attribute	template-version	+	version	Version		-
+class	definition	ExperimentDefinition	concrete
+attribute	definition-parameters	+	parameters	ParameterValues		-
+attribute	definition-effectiveConfig	+	effectiveConfig	ExperimentConfig		-
+class	batch	ExperimentBatch	concrete
+attribute	batch-id	+	id	BatchId		-
+attribute	batch-mode	+	mode	ExecutionMode		-
+class	run	ExperimentRun	concrete
+attribute	run-id	+	id	RunId		-
+attribute	run-seed	+	seed	Integer		-
+attribute	run-state	+	state	RunState		-
+class	result	ExperimentResult	concrete
+attribute	result-manifest	+	manifest	RunManifest		-
+attribute	result-report	+	report	ExperimentReport		-
+class	parameter	ParameterDefinition	concrete
+attribute	parameter-type	+	type	ParameterType		-
+attribute	parameter-unit	+	unit	Unit		-
+class	variable	ExperimentVariable	concrete
+attribute	variable-role	+	role	VariableRole		-
+class	measurement	MeasurementDefinition	concrete
+attribute	measurement-source	+	source	SeriesSource		-
+attribute	measurement-unit	+	unit	Unit		-
+class	hypothesis	ExperimentHypothesis	concrete
+attribute	hypothesis-condition	+	condition	ComparisonRule		-
+class	sweep	ParameterSweep	concrete
+attribute	sweep-axes	+	axes	SweepAxis		-
+class	intervention	Intervention	concrete
+attribute	intervention-command	+	command	InterventionCommand		-
+class	comparison	ExperimentComparison	concrete
+attribute	comparison-conditions	+	conditions	ControlledConditions		-
+relation	template-definition	association	template	definition	instantiates			1	-		0..*	-
+relation	definition-batch	association	definition	batch	configures			1..*	-		0..*	-
+relation	batch-run	composition	batch	run	schedules			1	-		1..*	-
+relation	run-result	composition	run	result	records			1	-		0..1	-
+relation	template-parameter	composition	template	parameter				1	-		0..*	-
+relation	template-variable	composition	template	variable				1	-		0..*	-
+relation	template-measurement	composition	template	measurement				1	-		1..*	-
+relation	template-hypothesis	composition	template	hypothesis				1	-		1	-
+relation	batch-sweep	composition	batch	sweep				1	-		0..1	-
+relation	definition-intervention	association	definition	intervention	plans			0..*	-		0..*	-
+relation	run-intervention	association	run	intervention	logs			0..*	-		0..*	-
+relation	hypothesis-measurement	association	hypothesis	measurement	evaluates			0..*	-		1..*	-
+relation	comparison-result	association	comparison	result	compares			0..*	-		2..*	-

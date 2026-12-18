@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DigitalRust simulation metamodel (ADR-027 / ADR-028)",
+  "type": "object",
+  "required": [
+    "types"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string" },
+    "version": { "type": "string" },
+    "namespace": { "type": "string" },
+    "prefixes": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "enums": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string" },
+        "minItems": 1
+      }
+    },
+    "types": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "autonomous": { "type": "boolean" },
+          "abstract": { "type": "boolean" },
+          "extends": { "type": "string" },
+          "semantic_uri": { "type": "string" },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                { "enum": ["string", "integer", "boolean", "number"] },
+                {
+                  "type": "object",
+                  "required": ["type"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "type": { "enum": ["string", "integer", "boolean", "number"] },
+                    "enum": { "type": "string" },
+                    "values": { "type": "array", "items": { "type": "string" } },
+                    "semantic_uri": { "type": "string" },
+                    "mutability": { "enum": ["descriptor", "state"] },
+                    "optional": { "type": "boolean" }
+                  }
+                }
+              ]
+            }
+          },
+          "relationships": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": { "type": "string" },
+                "uniqueItems": true
+              },
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "target": { "type": "string" },
+                    "min": { "type": "integer", "minimum": 0 },
+                    "max": { "type": "integer", "minimum": 0 },
+                    "semantic_uri": { "type": "string" }
+                  }
+                }
+              }
+            ]
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "minimum": { "type": "integer" },
+                "maximum": { "type": "integer" }
+              }
+            }
+          },
+          "spatial": {
+            "type": "object",
+            "required": ["x", "y"],
+            "additionalProperties": false,
+            "properties": {
+              "x": { "type": "string" },
+              "y": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@ dafrion-sim is the reusable simulation foundation moved out of DigitalRust by [A
 
 ## Architecture decisions
 
-This repository has no ADR register of its own yet. Until it does, the governing decisions are ADR-027 (library parts), ADR-028, ADR-029, ADR-030 (library parts) and ADR-032. The copies under `docs/adr/` are reference copies taken at the import; the [DigitalRust register](https://github.com/DafrionTech/DigitalRust/blob/main/docs/adr/README.md) is authoritative until cut-over.
+This repository has no ADR register of its own yet. The governing decisions are ADR-027 (library parts), ADR-028, ADR-029, ADR-030 (library parts) and ADR-032. Since the cut-over on 2026-12-18 (ADR-032 step 4) the copies under `docs/adr/` are authoritative for this repository's code; update them here in the same PR as the code. ADR-031 is a reference copy; the [DigitalRust register](https://github.com/DafrionTech/DigitalRust/blob/main/docs/adr/README.md) keeps the index and history.
 
 - Name the affected ADR IDs in the plan, issue and PR. If a material architectural choice is not covered, raise it with the owner before implementing it.
 - Do not replace, remove or defer an adopted architectural choice silently. New or changed architectural decisions, including library substitutions, need owner approval. Record deviations and corrective issues.

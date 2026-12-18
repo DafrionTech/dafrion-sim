@@ -61,7 +61,7 @@ Phase 2 and the local part of phase 3 as listed under Plan (local runs, no CI in
 
 ## Open owner decisions
 
-Whether the libraries should move later; CI authorization; the copyright notices. The repository name `FreeTAKTeam/r3akt-simmanager` was approved on 2026-12-16.
+CI authorization; the copyright notices. (Whether the libraries move later was settled by ADR-032 on 2026-12-17.) The repository name `FreeTAKTeam/r3akt-simmanager` was approved on 2026-12-16.
 
 ## Change history
 
@@ -70,3 +70,4 @@ Whether the libraries should move later; CI authorization; the copyright notices
 - 2026-12-16: Owner decided that the ADR-028 C2SIM layers are not copied into the new repository: the new crate `digitalrust-simulation-c2sim` ships them, so decisions 2 and 3 now name five simulation crates consumed by revision. No other dependency or interface change.
 - 2026-12-16: Phase 2 done (r3akt-simmanager public, pinned to DigitalRust 876e860). Phase 3 partly evidenced (local fmt, Clippy, 131 tests, app build; no GUI launch, no live run, no CI). Owner decided to do phase 4 before phase 3's live run; phase 4 implemented in this PR, pending CI. Implementation status Partial. Decision status unchanged.
 - 2026-12-16: Phase 4 done: PR #213 merged (bcecb64), CI green on the PR and on `main`. Phase 3's app launch and live run and phase 5 remain open. Implementation status stays Partial. Decision status unchanged.
+- 2026-12-18: The open owner decision on moving the libraries later is settled by ADR-032: they moved to DafrionTech/dafrion-sim, and r3akt-simmanager pins them there (its PR #1). Implementation status unchanged.

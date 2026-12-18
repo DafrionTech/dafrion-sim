@@ -34,7 +34,7 @@
 ## Evidence and outstanding decisions
 
 - Reference ontologies verified from `OpenC2SIM/C2SIMArtifacts` (MIT license): `C2SIM_v1.0.0.rdf`, `C2SIM_SMX_v1.0.0.rdf`, `C2SIM_LOX_v1.0.0.rdf`.
-- Detailed gap analysis, UML diagrams, URI mapping, migration guide, and DAF/Dafrion applicability report live in [c2sim-alignment.md](../simulation/c2sim-alignment.md) and [c2sim-uri-mapping.json](../simulation/c2sim-uri-mapping.json).
+- Detailed gap analysis, UML diagrams, URI mapping, migration guide, and DAF/Dafrion applicability report live in [c2sim-alignment.md](https://github.com/DafrionTech/dafrion-sim/blob/main/docs/simulation/c2sim-alignment.md) and [c2sim-uri-mapping.json](https://github.com/DafrionTech/dafrion-sim/blob/main/docs/simulation/c2sim-uri-mapping.json).
 - This is C2SIM-aligned profile reuse, not SISO-STD-019/020 compliance certification.
 
 ## Change history
@@ -56,3 +56,4 @@
 **Consequences and gaps.** This departs from the adopted "three-layer" wording by adding an opt-in game layer above layer 3; it needs owner approval. The two types have `semantic_uri` only on `x`/`y`, no type-level URI, and are not in `docs/simulation/c2sim-uri-mapping.json`. The layer reuses the layer-3 id with a new version. All values are fictional game parameters; no C2SIM conformance is claimed.
 
 **Evidence.** Tests `examples/groundsim/tests/v21_rules.rs` (`every_scenario_and_experiment_validates_against_its_metamodel`, `out_of_range_defensive_properties_are_rejected_by_the_metamodel`); the A–F digest baseline (`tests/legacy_baseline.rs`) was reported passing after every edit of this change. No pinned CI run yet. Evidence, not certification. Details: [GroundSim 2.1](https://github.com/FreeTAKTeam/r3akt-simmanager/blob/c99c87c9eb05d1ddf4faa1a00c67769f7936872f/docs/simulation/groundsim-2.1/README.md).
+- 2026-12-18: ADR-032 step 4: the library crates of this decision and their documentation were removed from this repository and are maintained in [DafrionTech/dafrion-sim](https://github.com/DafrionTech/dafrion-sim), whose copy of this ADR is authoritative for them from now on. Decision and implementation status unchanged.
