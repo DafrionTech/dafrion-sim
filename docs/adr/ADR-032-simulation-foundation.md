@@ -4,7 +4,7 @@
 - Last reviewed revision: 06826d0
 - Owner/approver: DigitalRust owner; approved 2026-12-17
 - Decision status: Adopted
-- Implementation status: Partial (steps 1 to 4 done, step 2 without CI; steps 5 and 6 not started)
+- Implementation status: Partial (steps 1 to 5 done, step 2 without CI; step 6 ready in Dafrion once step 5 is merged)
 - Related decisions: ADR-025, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031
 
 ## Context
