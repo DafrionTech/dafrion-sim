@@ -1,0 +1,16 @@
+[package]
+name = "digitalrust-simulation-sd"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+description = "Domain-independent System Dynamics engine adapter (Simlin) with stepwise and batch execution (ADR-032)"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Simlin system-dynamics engine (Apache-2.0), pinned to the same commit as Dafrion's dafrion-dynamics (ADR-029/ADR-032).
+simlin-engine = { version = "=0.1.0", git = "https://github.com/bpowers/simlin", rev = "40ae5e95f3b9a421405d26eb3cce257b33c19b4f", default-features = false }
