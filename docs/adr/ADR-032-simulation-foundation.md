@@ -4,7 +4,7 @@
 - Last reviewed revision: 06826d0
 - Owner/approver: DigitalRust owner; approved 2026-12-17
 - Decision status: Adopted
-- Implementation status: Partial (steps 1 to 4 done, step 2 without CI; step 5 done; step 6 not started)
+- Implementation status: Partial (steps 1 to 4 done, step 2 without CI; step 5 done; step 6 implemented locally in Dafrion, not verified)
 - Related decisions: ADR-025, ADR-027, ADR-028, ADR-029, ADR-030, ADR-031
 
 ## Context
@@ -41,7 +41,7 @@ Status on 2026-12-19:
 - Step 3: done. [r3akt-simmanager PR #1](https://github.com/FreeTAKTeam/r3akt-simmanager/pull/1) (merged as f55e8f2) pins dafrion-sim f49aabe for the five crates and keeps DigitalRust 876e860 for the Dionysus crates and Rune. `Cargo.lock` changes only those five sources. Locally: fmt, Clippy, 131 tests and the `simmanager` build pass. The app was not launched, and there is no CI there.
 - Step 4: done in this PR (2026-12-18), pending CI. The five crates are removed, and `Cargo.lock` only drops their 159 packages. The workspace CI job no longer installs Fontconfig or runs `service_management`. The `simulation` area is gone from the crate-map placement, and the map is regenerated. The `docs/simulation` files moved to dafrion-sim's `docs/simulation`, with a pointer left here. The specification, ADR-025 and ADR-027 to ADR-031 point to dafrion-sim, and dafrion-sim's copies of ADR-027 to ADR-030 are authoritative for the library parts.
 - Step 5: implemented in [dafrion-sim PR #1](https://github.com/DafrionTech/dafrion-sim/pull/1) (2f26632), merged on 2026-12-19 as a332b64. `digitalrust-simulation-sd` depends only on serde and Simlin 40ae5e95. It holds the stepwise adapter moved from `-hybrid` (which re-exports it unchanged) and a newly written batch API. The batch API's signatures mirror `dafrion-dynamics`' `engine.rs` so step 6 can be a thin layer; the bodies are new EPL code. `engine.rs`'s `at`, `at_times` and `iter_col` are not in it and step 6 builds them on `values` and `searchsorted`. Rechecked locally on 2026-12-19: fmt, Clippy `-D warnings`, 46 tests (1 ignored) in dafrion-sim; r3akt-simmanager pinned to 2f26632 in a scratch worktree: Clippy and 131 tests pass. No CI in either repository. [r3akt-simmanager PR #2](https://github.com/FreeTAKTeam/r3akt-simmanager/pull/2) pins a332b64 (Clippy, 131 tests and the `simmanager` build pass locally; `Cargo.lock` changes only the dafrion-sim sources and adds the new crate), merged on 2026-12-19 as 1f1c025.
-- Step 6: not started. It needs a Dafrion ADR.
+- Step 6: implemented locally in Dafrion bdf4b8c (not pushed), pinning dafrion-sim 2f26632, whose crates are identical to a332b64. Proposed in the Dafrion ADR `docs/adr/ADR-shared-sd-engine.md` (56b8d72, local), owner approval pending. Gate not run. Open: Dafrion's `deny.toml` does not allow the dafrion-sim git source, and an unused `simlin-engine` workspace dependency remains.
 
 ## Consequences and risks
 
@@ -76,3 +76,4 @@ EPL-2.0 for the repository approved 2026-12-17. Open: CI authorization; copyrigh
 - 2026-12-19: Step 5 implemented in dafrion-sim PR #1 and its gates rechecked; step 6 not started. Fixed the step 3 link.
 - 2026-12-19: Step 5 done (dafrion-sim PR #1 merged as a332b64). r3akt-simmanager PR #2 pins it, not merged.
 - 2026-12-19: r3akt-simmanager PR #2 merged as 1f1c025; r3akt-simmanager uses dafrion-sim a332b64.
+- 2026-12-19: Step 6 found implemented locally in Dafrion (bdf4b8c, unpushed); Dafrion ADR proposed (56b8d72, local). Gate not run.
