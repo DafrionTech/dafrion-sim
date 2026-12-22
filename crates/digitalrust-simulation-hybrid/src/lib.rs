@@ -7,6 +7,7 @@
 pub mod analysis;
 pub mod bindings;
 pub mod coordinator;
+pub mod drift;
 pub mod experiment;
 pub mod metrics;
 pub mod runs;

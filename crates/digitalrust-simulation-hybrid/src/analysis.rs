@@ -2,6 +2,7 @@
 
 use crate::{
     ExperimentReport,
+    drift::DriftReport,
     templates::{
         Aggregation, ExperimentDefinition, MeasurementDefinition, MeasurementSource, Parameters,
     },
@@ -30,6 +31,9 @@ pub struct ExperimentResult {
     pub report: ExperimentReport,
     pub measurements: BTreeMap<String, Measurement>,
     pub hypothesis: HypothesisOutcome,
+    /// Evidence and forecast-error drift diagnostic attached with [`Self::with_drift`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<DriftReport>,
 }
 
 impl ExperimentResult {
@@ -53,7 +57,15 @@ impl ExperimentResult {
             report,
             measurements,
             hypothesis,
+            drift: None,
         }
+    }
+
+    /// Record a drift diagnostic in the result. The result's measurements and hypothesis are
+    /// left as they are: drift is reported, never acted on.
+    pub fn with_drift(mut self, drift: DriftReport) -> Self {
+        self.drift = Some(drift);
+        self
     }
 }
 
