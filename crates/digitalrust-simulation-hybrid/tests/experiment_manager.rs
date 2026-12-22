@@ -8,8 +8,8 @@ use digitalrust_simulation_hybrid::{
     AbmSignal, ExperimentReport, ExperimentSummary, HybridCoordinator, HybridDomainBridge,
     RecordedIntervention, TimeSeriesRow,
     analysis::{
-        ExperimentComparison, ExperimentResult, HypothesisOutcome, measure, summarize_independent,
-        validate_comparison,
+        ExperimentComparison, ExperimentResult, HypothesisOutcome, Measurement, RegretAnalysis,
+        RegretRun, measure, summarize_independent, validate_comparison,
     },
     runs::{
         ExecutionMode, ExecutionState, ExperimentBatch, ExperimentRun, ParameterSweep, RUN_SCHEMA,
@@ -1332,4 +1332,95 @@ fn hypothesis_outcomes_and_independent_statistics() {
     );
     let empty = summarize_independent(std::iter::empty());
     assert_eq!((empty.included, empty.mean), (0, None));
+}
+
+#[test]
+fn regret_reads_experiment_results_on_identical_stress_cases() {
+    let base = template()
+        .instantiate(&artifacts(), &Parameters::new())
+        .unwrap();
+    // Alternatives change a decision input; stress cases change the scheduled disruptions.
+    let definition = |alternative: f64, stress: u64| {
+        let mut d = base.clone();
+        d.config
+            .initial_inputs
+            .insert("decision_lever".into(), alternative);
+        for disruption in &mut d.config.disruptions {
+            disruption.end_tick = disruption.start_tick + stress;
+        }
+        d
+    };
+    let result = |value: Option<f64>, observed: usize| ExperimentResult {
+        report: report(&[Some(0.0)]),
+        measurements: BTreeMap::from([(
+            "npv".to_owned(),
+            Measurement {
+                value,
+                observed,
+                expected: 3,
+            },
+        )]),
+        hypothesis: HypothesisOutcome::Inconclusive,
+        drift: None,
+    };
+    let defs = [
+        definition(1.0, 1),
+        definition(1.0, 4),
+        definition(2.0, 1),
+        definition(2.0, 4),
+    ];
+    let results = [
+        result(Some(100.0), 3),
+        result(Some(0.0), 3),
+        result(Some(60.0), 3),
+        result(Some(50.0), 3),
+    ];
+    let r = RegretAnalysis::from_results("npv", &regret_runs(&defs, &results)).unwrap();
+    assert_eq!(r.minimum_regret_choices, ["hold"]);
+    assert_eq!(r.alternatives[0].max_regret, 40.0);
+    assert_eq!(r.alternatives[1].max_regret, 50.0);
+    assert_eq!(r.alternatives[1].max_regret_cases, ["severe"]);
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["minimum_regret_choices"], json!(["hold"]));
+
+    // A stress case that differs between alternatives is not an identical comparison.
+    let mut uneven = defs.clone();
+    uneven[3].config.seed += 1;
+    let err = RegretAnalysis::from_results("npv", &regret_runs(&uneven, &results)).unwrap_err();
+    assert!(err.contains("not identical"), "{err}");
+
+    // A measurement with missing samples makes the comparison incomplete.
+    let mut gappy = results.clone();
+    gappy[1] = result(Some(0.0), 2);
+    let err = RegretAnalysis::from_results("npv", &regret_runs(&defs, &gappy)).unwrap_err();
+    assert!(err.contains("incomplete comparison"), "{err}");
+
+    // A missing (alternative, case) pair is refused too.
+    let three = &regret_runs(&defs, &results)[..3];
+    assert!(
+        RegretAnalysis::from_results("npv", three)
+            .unwrap_err()
+            .contains("incomplete")
+    );
+}
+
+fn regret_runs<'a>(
+    defs: &'a [ExperimentDefinition; 4],
+    results: &'a [ExperimentResult; 4],
+) -> Vec<RegretRun<'a>> {
+    [
+        ("expand", "mild"),
+        ("expand", "severe"),
+        ("hold", "mild"),
+        ("hold", "severe"),
+    ]
+    .into_iter()
+    .zip(defs.iter().zip(results.iter()))
+    .map(|((alternative, case), (definition, result))| RegretRun {
+        alternative,
+        case,
+        definition,
+        result,
+    })
+    .collect()
 }

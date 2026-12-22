@@ -300,3 +300,199 @@ impl ExperimentComparison {
         })
     }
 }
+
+/// Regret profile of one alternative over the stress cases.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AlternativeRegret {
+    pub alternative: String,
+    /// Lowest KPI over the cases, and every case where it occurs.
+    pub worst_kpi: f64,
+    pub worst_kpi_cases: Vec<String>,
+    /// Largest regret over the cases, and every case where it occurs.
+    pub max_regret: f64,
+    pub max_regret_cases: Vec<String>,
+    /// `best KPI in the case - this alternative's KPI`, per case (never negative).
+    pub regret_by_case: BTreeMap<String, f64>,
+}
+
+/// Minimax-regret ranking of decision alternatives on one higher-is-better KPI (such as NPV),
+/// over stress cases every alternative was run on. Needs no scenario probabilities.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RegretAnalysis {
+    pub kpi: String,
+    pub higher_is_better: bool,
+    pub cases: Vec<String>,
+    /// Best KPI over the alternatives, per case.
+    pub best_by_case: BTreeMap<String, f64>,
+    /// Ordered by maximum regret, then by alternative id.
+    pub alternatives: Vec<AlternativeRegret>,
+    pub minimax_regret: f64,
+    /// Every alternative whose maximum regret equals the minimum (ties are all listed).
+    pub minimum_regret_choices: Vec<String>,
+}
+
+/// One run of a regret comparison: which alternative, under which stress case.
+#[derive(Clone, Copy, Debug)]
+pub struct RegretRun<'a> {
+    pub alternative: &'a str,
+    pub case: &'a str,
+    pub definition: &'a ExperimentDefinition,
+    pub result: &'a ExperimentResult,
+}
+
+/// Values within this relative distance count as equal when finding worst cases and ties.
+const TIE_TOLERANCE: f64 = 1e-12;
+
+fn ties(a: f64, b: f64) -> bool {
+    (a - b).abs() <= TIE_TOLERANCE * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Rank alternatives by worst-case regret. `kpi[alternative][case]` holds a higher-is-better KPI.
+///
+/// Regret in a case is the best KPI any alternative reached in that case minus the
+/// alternative's own. Refuses fewer than two alternatives, no cases, a non-finite value and an
+/// incomplete comparison (an alternative missing a case another alternative has).
+pub fn minimax_regret(
+    kpi: &str,
+    values: &BTreeMap<String, BTreeMap<String, f64>>,
+) -> Result<RegretAnalysis, String> {
+    if values.len() < 2 {
+        return Err(format!(
+            "regret needs at least two alternatives, got {}",
+            values.len()
+        ));
+    }
+    let cases: Vec<String> = values
+        .values()
+        .flat_map(|by_case| by_case.keys().cloned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if cases.is_empty() {
+        return Err("regret needs at least one stress case".into());
+    }
+    for (alternative, by_case) in values {
+        let missing: Vec<_> = cases.iter().filter(|c| !by_case.contains_key(*c)).collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "incomplete comparison: alternative '{alternative}' has no {kpi} for cases {missing:?}"
+            ));
+        }
+        if let Some((case, v)) = by_case.iter().find(|(_, v)| !v.is_finite()) {
+            return Err(format!(
+                "alternative '{alternative}' has a non-finite {kpi} ({v}) in case '{case}'"
+            ));
+        }
+    }
+    let best_by_case: BTreeMap<String, f64> = cases
+        .iter()
+        .map(|c| {
+            let best = values
+                .values()
+                .map(|by_case| by_case[c])
+                .fold(f64::NEG_INFINITY, f64::max);
+            (c.clone(), best)
+        })
+        .collect();
+
+    let mut alternatives: Vec<AlternativeRegret> = values
+        .iter()
+        .map(|(alternative, by_case)| {
+            let regret_by_case: BTreeMap<String, f64> = cases
+                .iter()
+                .map(|c| (c.clone(), (best_by_case[c] - by_case[c]).max(0.0)))
+                .collect();
+            let worst_kpi = by_case.values().copied().fold(f64::INFINITY, f64::min);
+            let max_regret = regret_by_case.values().copied().fold(0.0, f64::max);
+            AlternativeRegret {
+                alternative: alternative.clone(),
+                worst_kpi,
+                worst_kpi_cases: cases
+                    .iter()
+                    .filter(|c| ties(by_case[*c], worst_kpi))
+                    .cloned()
+                    .collect(),
+                max_regret,
+                max_regret_cases: cases
+                    .iter()
+                    .filter(|c| ties(regret_by_case[*c], max_regret))
+                    .cloned()
+                    .collect(),
+                regret_by_case,
+            }
+        })
+        .collect();
+    alternatives.sort_by(|a, b| {
+        a.max_regret
+            .total_cmp(&b.max_regret)
+            .then_with(|| a.alternative.cmp(&b.alternative))
+    });
+    let minimax_regret = alternatives[0].max_regret;
+    let minimum_regret_choices = alternatives
+        .iter()
+        .filter(|a| ties(a.max_regret, minimax_regret))
+        .map(|a| a.alternative.clone())
+        .collect();
+    Ok(RegretAnalysis {
+        kpi: kpi.to_owned(),
+        higher_is_better: true,
+        cases,
+        best_by_case,
+        alternatives,
+        minimax_regret,
+        minimum_regret_choices,
+    })
+}
+
+impl RegretAnalysis {
+    /// Regret analysis of experiment results, reading the KPI from measurement `measurement_id`.
+    ///
+    /// Every run must be comparable with the others (same domain, measurements and sampling, as
+    /// [`validate_comparison`] checks), the runs of one stress case must share the stress itself
+    /// (scenario artifact, seed, duration and disruptions), each (alternative, case) pair must
+    /// appear once and every measurement must be complete.
+    pub fn from_results(measurement_id: &str, runs: &[RegretRun<'_>]) -> Result<Self, String> {
+        let first = runs.first().ok_or("regret needs experiment runs")?;
+        let mut values: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+        let mut stress: BTreeMap<&str, &ExperimentDefinition> = BTreeMap::new();
+        for run in runs {
+            validate_comparison(first.definition, run.definition, false)?;
+            let case_definition = *stress.entry(run.case).or_insert(run.definition);
+            let (a, b) = (&case_definition.config, &run.definition.config);
+            if case_definition.artifact_hashes.get("scenario")
+                != run.definition.artifact_hashes.get("scenario")
+                || a.seed != b.seed
+                || a.duration_ticks != b.duration_ticks
+                || a.disruptions != b.disruptions
+            {
+                return Err(format!(
+                    "stress case '{}' is not identical for alternative '{}' (scenario, seed, duration or disruptions differ)",
+                    run.case, run.alternative
+                ));
+            }
+            let measurement = run.result.measurements.get(measurement_id).ok_or_else(|| {
+                format!(
+                    "run '{}'/'{}' has no measurement '{measurement_id}'",
+                    run.alternative, run.case
+                )
+            })?;
+            let value = measurement
+                .value
+                .filter(|_| measurement.observed == measurement.expected);
+            let Some(value) = value else {
+                return Err(format!(
+                    "incomplete comparison: '{measurement_id}' for '{}' in case '{}' observed {} of {} samples",
+                    run.alternative, run.case, measurement.observed, measurement.expected
+                ));
+            };
+            let by_case = values.entry(run.alternative.to_owned()).or_default();
+            if by_case.insert(run.case.to_owned(), value).is_some() {
+                return Err(format!(
+                    "alternative '{}' was run twice in case '{}'",
+                    run.alternative, run.case
+                ));
+            }
+        }
+        minimax_regret(measurement_id, &values)
+    }
+}
